@@ -3,7 +3,7 @@
 
 > *"Isolation by design, not by discipline."*
 >
-> 📖 **[Manual de Operación y Despliegue Paso a Paso](docs/MANUAL_DE_USO.md)**
+> 📖 **[Step-by-Step Operations and Deployment Manual](docs/MANUAL_DE_USO.md)**
 
 [![Platform](https://img.shields.io/badge/Platform-Stratum%20Core%20v2.0-4f46e5?style=for-the-badge&logo=docker&logoColor=white)](https://github.com/isora-cloud-group/stratum-core)
 [![Architect & copyright holder](https://img.shields.io/badge/Architect%20%26%20copyright%20holder-Sandra%20Gabriela%20Puerto%20Torres-f59e0b?style=for-the-badge)](https://www.linkedin.com/in/sandra-puerto/)
@@ -224,69 +224,69 @@ Every feature and policy is controllable from the environment file. Users never 
 
 ### 6.1. Mode A: Production Deployment (Stratum Island Integration)
 
-1. **Aprovisionar la Base de Datos:**
+1. **Provision Relational Database via Stratum-CLI:**
    ```bash
    stratum db create <TENANT_ORG> nextcloud -e postgres
    ```
 
-2. **Configurar el Archivo de Entorno:**
+2. **Configure Environment File:**
    ```bash
    cp .env.example .env
    nano .env
    ```
-   Ajuste `TENANT_ORG`, `NC_DOMAIN`, `POSTGRES_PASSWORD` y `REDIS_PASSWORD`.
+   Adjust `TENANT_ORG`, `NC_DOMAIN`, `POSTGRES_PASSWORD`, and `REDIS_PASSWORD`.
 
-3. **Iniciar los Servicios:**
+3. **Build and Launch Application:**
    ```bash
    docker compose build app
    docker compose up -d
    ```
 
-4. **Publicar la Ruta en la Isla Organizacional:**
+4. **Expose Route Through Organization Router:**
    ```bash
    stratum route add <TENANT_ORG> nextcloud -d cloud.example.com -t stratum-app-<TENANT_ORG>-nextcloud:80
    ```
 
-### 6.2. Mode B: Standalone Staging / Pruebas Locales Autónomas (`--profile standalone`)
+### 6.2. Mode B: Standalone Staging / Local Autonomous Testing (`--profile standalone`)
 
-Para ejecutar Nextcloud de forma independiente en un entorno local o servidor de pruebas sin dependencias de `stratum-core`:
+To run Nextcloud independently on a local workstation or staging server without `stratum-core` infrastructure:
 
-1. **Crear la red del inquilino (si no existe):**
+1. **Create Tenant Network (if not already existing):**
    ```bash
    docker network create stratum_tenant_internal
    ```
 
-2. **Configurar variables:**
+2. **Configure Variables:**
    ```bash
    cp .env.example .env
    ```
-   *(Opcional: descomente `# ports: - "${NC_HOST_PORT:-8080}:80"` en `docker-compose.yml` para acceder vía localhost:8080).*
+   *(Optional: uncomment `# ports: - "${NC_HOST_PORT:-8080}:80"` in `docker-compose.yml` for direct host access on localhost:8080).*
 
-3. **Iniciar con el perfil Standalone:**
+3. **Launch with Standalone Profile:**
    ```bash
    docker compose --profile standalone up -d
    ```
 
-4. **Verificar el estado:**
+4. **Verify Health:**
    ```bash
    docker compose ps
    ```
-   Confirmará que `app`, `cron`, `push`, `postgres` y `redis` se encuentran en ejecución.
+   Confirms that `app`, `cron`, `push`, `postgres`, and `redis` are running and healthy.
 
 ---
 
 ## 7. Senior Hardening & Scalability Baseline
 
-* **Apache MPM Prefork Concurrency Bounds:** Se establecen límites estrictos (`MaxRequestWorkers 20`, `MaxSpareServers 8`, `MaxConnectionsPerChild 10000`), parametrizables mediante `APACHE_MAX_REQUEST_WORKERS`, evitando que la concurrencia de PHP supere la cuota de RAM (2 GB) asignada en Cgroups v2 y eliminando terminaciones por OOM-Killer.
-* **RemoteIP Real IP Alignment:** Módulo `remoteip` activo en Apache registrando la IP real del cliente en los logs de acceso web.
-* **ImageMagick PDF Security Hardening:** Política segura en `/etc/ImageMagick-6/policy.xml` habilitando la generación de miniaturas PDF sin exponer vectores de ejecución arbitraria.
-* **WebDAV Stream Tuning:** Se configuran tiempos de espera extendidos (`600s`) y buffers desactivados en el proxy reverso para transferencias estables de archivos gigabyte sin cortes de conexión.
-* **Volatile RAM Scratch Space:** Montaje `tmpfs` en `/tmp` (1024 MB en `app` y 512 MB en `cron`) con `nosuid,nodev,exec` para descargas, ensamblaje de chunks WebDAV y generación acelerada de miniaturas, protegiendo el almacenamiento persistente contra desgaste SSD.
+* **Apache MPM Prefork Concurrency Bounds:** Strict worker bounds (`MaxRequestWorkers 20`, `MaxSpareServers 8`, `MaxConnectionsPerChild 10000`) parameterized by `APACHE_MAX_REQUEST_WORKERS`, preventing PHP concurrency from exceeding the container RAM quota (2 GB) under cgroups v2 and eliminating OOM-killer terminations.
+* **RemoteIP Real IP Alignment:** Active Apache `remoteip` module logging authentic client IPs across reverse proxies.
+* **ImageMagick PDF Security Hardening:** Strict security policy in `/etc/ImageMagick-6/policy.xml` enabling safe PDF thumbnail generation without arbitrary code execution vectors.
+* **WebDAV Stream Tuning:** Extended timeouts (`600s`) and disabled proxy buffering enabling stable gigabyte file transfers without disconnects.
+* **Volatile RAM Scratch Space:** Mounted `tmpfs` at `/tmp` (1024 MB in `app` and 512 MB in `cron`) with `nosuid,nodev,exec` for downloads, WebDAV chunk assembly, and thumbnail caching without SSD wear.
 * **Kernel Sandboxing:**
-  * `no-new-privileges: true` forzado en todos los contenedores.
-  * Todas las capacidades Linux eliminadas (`cap_drop: [ALL]`), restituyendo únicamente las indispensables (`CHOWN`, `DAC_OVERRIDE`, `SETGID`, `SETUID`, `NET_BIND_SERVICE`).
-  * `push` ejecutándose con usuario no privilegiado `www-data` (UID 33:33).
-  * `shm_size: 256m` en `app` y `postgres` evitando errores de memoria compartida en Cgroups v2.
+  * `no-new-privileges: true` enforced on all service containers.
+  * All Linux capabilities dropped (`cap_drop: [ALL]`), granting only essential permissions (`CHOWN`, `DAC_OVERRIDE`, `SETGID`, `SETUID`, `NET_BIND_SERVICE`).
+  * `push` runs strictly under unprivileged `www-data` (UID 33:33).
+  * `shm_size: 256m` on `app` and `postgres` preventing shared memory bus panics under cgroups v2.
 
 ---
 
