@@ -1,0 +1,108 @@
+name: Continuous Integration & Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+
+  # --------------------------------------------------------------------------
+  # 1. Compose Specification & Multi-Profile Validation
+  # --------------------------------------------------------------------------
+  validate-compose:
+    name: Docker Compose Specification Validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Prepare Environment File
+        run: cp .env.example .env
+
+      - name: Validate Default Production Profile
+        run: docker compose config --quiet
+
+      - name: Validate Standalone Profile
+        run: docker compose --profile standalone config --quiet
+
+      - name: Verify Required Variable Enforcement (POSTGRES_PASSWORD)
+        run: |
+          sed -i 's/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=/' .env
+          if docker compose config >/dev/null 2>&1; then
+            echo "Error: Compose succeeded when POSTGRES_PASSWORD was empty!"
+            exit 1
+          else
+            echo "Success: Unset required variable properly caught."
+          fi
+
+  # --------------------------------------------------------------------------
+  # 2. Security Audit & Invariants Verification
+  # --------------------------------------------------------------------------
+  security-audit:
+    name: Security & Architectural Invariants Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Verify No Secrets in Git Tracking
+        run: |
+          if git ls-files | grep -E '\.env$|\.key$|\.secret$|\.pem$'; then
+            echo "Error: Sensitive secret files tracked in Git!"
+            exit 1
+          fi
+
+      - name: Verify Zero Host Ports Invariant
+        run: |
+          # Ensure active ports directive is not exposing ports in production
+          if grep -E '^\s+-\s+"[0-9]+:[0-9]+"' docker-compose.yml; then
+            echo "Error: Unbound physical host ports found in docker-compose.yml!"
+            exit 1
+          fi
+
+      - name: Verify Linux Capability Dropping
+        run: |
+          if ! grep -q 'cap_drop:' docker-compose.yml || ! grep -q -- '- ALL' docker-compose.yml; then
+            echo "Error: cap_drop: [ALL] missing in docker-compose.yml!"
+            exit 1
+          fi
+
+      - name: Verify Least-Privilege Daemon Execution on Push
+        run: |
+          if ! grep -q 'user: "33:33"' docker-compose.yml; then
+            echo "Error: push service does not enforce unprivileged user 33:33!"
+            exit 1
+          fi
+
+      - name: Verify Executable Permissions on Initialization Hook
+        run: |
+          if [ ! -x scripts/init-nextcloud.sh ]; then
+            echo "Error: scripts/init-nextcloud.sh is not executable!"
+            exit 1
+          fi
+
+  # --------------------------------------------------------------------------
+  # 3. Docker Image Build & Verification
+  # --------------------------------------------------------------------------
+  docker-build:
+    name: Docker Image Build Verification
+    runs-on: ubuntu-latest
+    needs: [validate-compose, security-audit]
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Prepare Environment File
+        run: cp .env.example .env
+
+      - name: Build Hardened Nextcloud Image
+        run: docker compose build app
