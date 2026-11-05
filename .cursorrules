@@ -1,0 +1,20 @@
+# .cursorrules — Stratum-Nextcloud Rules for AI and IDE
+
+# 1. Architectural Guardrails
+- Workload connects ONLY to `stratum_${TENANT_ORG}_internal`.
+- Never attach this container directly to `stratum_dmz` or publish host ports to `0.0.0.0` in production.
+- Production persistence:
+  * PostgreSQL: Relational persistence consumed via split-horizon proxy at `stratum-database-nginx:5432`.
+  * Redis: In-memory cache & distributed locking consumed via sovereign tenant Redis `stratum-org-${TENANT_ORG}-redis:6379`.
+- Standalone mode:
+  * Emulates persistence locally using Docker Compose profiles (`--profile standalone`) with dedicated PostgreSQL and Redis containers.
+- Execution boundaries:
+  * Dedicated container `cron` for background jobs via `/cron.sh`.
+  * Dedicated container `push` for real-time WebSockets via `notify_push`.
+  * Enforce `no-new-privileges: true` and minimal required Linux capabilities.
+  * Maintain `tmpfs: /tmp` for fast volatile operations.
+
+# 2. Metadata & Licensing
+- Product: Stratum Sovereign Multi-Tenant Architecture (Tier 3 Workload).
+- License: Apache License, Version 2.0 (Apache-2.0) with AGPL-3.0 Safe Harbor.
+- Author: Sandra Gabriela Puerto Torres / Isora Cloud Group.

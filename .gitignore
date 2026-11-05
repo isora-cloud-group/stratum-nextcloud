@@ -1,0 +1,35 @@
+# ============================================================================
+# STRATUM-CORE — Nextcloud Enterprise Workload
+# Repository: stratum-nextcloud
+# Isolation by design, not by discipline.
+# ============================================================================
+
+# Environment variables and sensitive secrets
+.env
+.env.*
+!.env.example
+*.secret
+*.key
+
+# Local volume persistence and data directories
+data/
+volumes/
+postgres_data/
+redis_data/
+nextcloud_data/
+
+# Local maintenance backups (Manual snapshots on host)
+backups/
+*.tar.gz
+*.sql
+*.dump
+
+# Temporary artifacts and logs
+tmp/
+*.log
+
+# Operating System and IDE metadata
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
