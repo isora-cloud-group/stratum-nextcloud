@@ -26,6 +26,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # 1. System Libraries & Preview Acceleration Tools
 # ----------------------------------------------------------------------------
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl \
     ffmpeg \
     imagemagick \
     libmagickwand-dev \
