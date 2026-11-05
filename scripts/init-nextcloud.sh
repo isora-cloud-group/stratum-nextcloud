@@ -152,6 +152,7 @@ apply_initial_configuration() {
     # D. Internal Container Aliases in trusted_domains (Prevents notify_push 400 Bad Request)
     run_occ config:system:set trusted_domains 1 --value="app"
     run_occ config:system:set trusted_domains 2 --value="localhost"
+    run_occ config:system:set trusted_domains 3 --value="127.0.0.1"
     if [ -n "${NC_DOMAIN:-}" ]; then
         run_occ config:system:set trusted_domains 0 --value="${NC_DOMAIN}"
     fi

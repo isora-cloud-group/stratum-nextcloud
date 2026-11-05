@@ -366,6 +366,7 @@ services:
 
     profiles:
       - standalone
+      - all
 
     labels:
       org.opencontainers.image.authors: "Sandra Gabriela Puerto Torres / Isora Cloud Group <contact@isora.com.co>"
@@ -462,6 +463,7 @@ services:
 
     profiles:
       - standalone
+      - all
 
     labels:
       org.opencontainers.image.authors: "Sandra Gabriela Puerto Torres / Isora Cloud Group <contact@isora.com.co>"

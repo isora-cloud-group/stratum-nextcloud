@@ -31,6 +31,9 @@ jobs:
       - name: Validate Standalone Profile
         run: docker compose --profile standalone config --quiet
 
+      - name: Validate All Profiles Combined
+        run: docker compose --profile all config --quiet
+
       - name: Verify Required Variable Enforcement (POSTGRES_PASSWORD)
         run: |
           sed -i 's/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=/' .env
@@ -38,7 +41,18 @@ jobs:
             echo "Error: Compose succeeded when POSTGRES_PASSWORD was empty!"
             exit 1
           else
-            echo "Success: Unset required variable properly caught."
+            echo "Success: Unset required POSTGRES_PASSWORD properly caught."
+          fi
+
+      - name: Verify Required Variable Enforcement (REDIS_PASSWORD)
+        run: |
+          cp .env.example .env
+          sed -i 's/^REDIS_PASSWORD=.*/REDIS_PASSWORD=/' .env
+          if docker compose config >/dev/null 2>&1; then
+            echo "Error: Compose succeeded when REDIS_PASSWORD was empty!"
+            exit 1
+          else
+            echo "Success: Unset required REDIS_PASSWORD properly caught."
           fi
 
   # --------------------------------------------------------------------------
