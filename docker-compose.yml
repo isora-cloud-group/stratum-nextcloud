@@ -17,9 +17,17 @@
 #   1. multi-org             : App/cron/push on `tenant_network`, consuming central
 #                              PostgreSQL via `stratum-database-nginx` and org
 #                              Valkey 8.1 ACL at `valkey`.
-#   2. multi-org-dedicated   : Added in next step.
-#   3. unique-org-dedicated  : Added in next step.
-#   4. standalone            : Added in subsequent step.
+#   2. multi-org-dedicated   : Only `app` is dual-homed (`tenant_network` +
+#                              `app_internal`); `cron`, `push`, private
+#                              `postgres` (scram-sha-256), and `valkey` 8.1 ACL
+#                              live exclusively in `app_internal` (internal:true).
+#   3. unique-org-dedicated  : Only `app` is dual-homed (`stratum_applications`
+#                              with alias `app-${APP_PROJECT}` + `app_internal`);
+#                              `cron`, `push`, `postgres`, `valkey` confined to
+#                              `app_internal`. (Standard `unique-org` omitted:
+#                              Nextcloud requires Valkey and engines never join
+#                              `stratum_applications`.)
+#   4. standalone            : Added in next step.
 # ============================================================================
 
 x-defaults: &defaults
@@ -293,11 +301,295 @@ services:
       com.stratum-core.role: "push"
       com.stratum-core.scenario: "multi-org"
 
+  # ==========================================================================
+  # SCENARIO 2: MULTI-ORG-DEDICATED (Dual-Homed Web Only + Private app_internal)
+  # ==========================================================================
+  app-multi-org-dedicated:
+    <<: *app-common
+    container_name: stratum-app-${TENANT_ORG:-tenant}-${APP_PROJECT:-nextcloud}-dedicated
+    environment:
+      <<: *app-env-common
+      POSTGRES_HOST: "postgres"
+      REDIS_HOST: "valkey"
+      ENABLE_INTERNAL_PUSH_PROXY: "${ENABLE_INTERNAL_PUSH_PROXY:-true}"
+    networks:
+      tenant_network:
+        aliases:
+          - app
+          - nextcloud-app
+          - app-${APP_PROJECT:-nextcloud}
+      app_internal:
+        aliases:
+          - app
+          - nextcloud-app
+          - app-${APP_PROJECT:-nextcloud}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    profiles:
+      - multi-org-dedicated
+    labels:
+      <<: *common-labels
+      com.stratum-core.workload: "nextcloud-suite"
+      com.stratum-core.role: "web"
+      com.stratum-core.scenario: "multi-org-dedicated"
+
+  cron-multi-org-dedicated:
+    <<: *cron-common
+    container_name: stratum-app-${TENANT_ORG:-tenant}-${APP_PROJECT:-nextcloud}-dedicated-cron
+    networks:
+      - app_internal
+    depends_on:
+      app-multi-org-dedicated:
+        condition: service_healthy
+    profiles:
+      - multi-org-dedicated
+    labels:
+      <<: *common-labels
+      com.stratum-core.workload: "nextcloud-cron"
+      com.stratum-core.role: "cron"
+      com.stratum-core.scenario: "multi-org-dedicated"
+
+  push-multi-org-dedicated:
+    <<: *push-common
+    container_name: stratum-app-${TENANT_ORG:-tenant}-${APP_PROJECT:-nextcloud}-dedicated-push
+    environment:
+      TZ: "${TZ:-UTC}"
+      PORT: "7867"
+      CACHE_HOST: "valkey"
+      CACHE_PORT: "${CACHE_PORT:-6379}"
+      CACHE_PASSWORD: "${CACHE_PASSWORD:?CACHE_PASSWORD is required}"
+      NEXTCLOUD_URL: "http://app"
+      ENABLE_NOTIFY_PUSH: "${ENABLE_NOTIFY_PUSH:-true}"
+    networks:
+      app_internal:
+        aliases:
+          - push
+          - nextcloud-push
+    depends_on:
+      app-multi-org-dedicated:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    profiles:
+      - multi-org-dedicated
+    labels:
+      <<: *common-labels
+      com.stratum-core.workload: "nextcloud-push"
+      com.stratum-core.role: "push"
+      com.stratum-core.scenario: "multi-org-dedicated"
+
+  # ==========================================================================
+  # SCENARIO 3: UNIQUE-ORG-DEDICATED (Mono-Org Gatekeeper + Private app_internal)
+  # ==========================================================================
+  app-unique-org-dedicated:
+    <<: *app-common
+    container_name: stratum-app-${APP_PROJECT:-nextcloud}-unique-dedicated
+    environment:
+      <<: *app-env-common
+      POSTGRES_HOST: "postgres"
+      REDIS_HOST: "valkey"
+      ENABLE_INTERNAL_PUSH_PROXY: "${ENABLE_INTERNAL_PUSH_PROXY:-true}"
+    networks:
+      stratum_applications:
+        aliases:
+          - app-${APP_PROJECT:-nextcloud}
+      app_internal:
+        aliases:
+          - app
+          - nextcloud-app
+          - app-${APP_PROJECT:-nextcloud}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    profiles:
+      - unique-org-dedicated
+    labels:
+      <<: *common-labels
+      com.stratum-core.workload: "nextcloud-suite"
+      com.stratum-core.role: "web"
+      com.stratum-core.scenario: "unique-org-dedicated"
+
+  cron-unique-org-dedicated:
+    <<: *cron-common
+    container_name: stratum-app-${APP_PROJECT:-nextcloud}-unique-dedicated-cron
+    networks:
+      - app_internal
+    depends_on:
+      app-unique-org-dedicated:
+        condition: service_healthy
+    profiles:
+      - unique-org-dedicated
+    labels:
+      <<: *common-labels
+      com.stratum-core.workload: "nextcloud-cron"
+      com.stratum-core.role: "cron"
+      com.stratum-core.scenario: "unique-org-dedicated"
+
+  push-unique-org-dedicated:
+    <<: *push-common
+    container_name: stratum-app-${APP_PROJECT:-nextcloud}-unique-dedicated-push
+    environment:
+      TZ: "${TZ:-UTC}"
+      PORT: "7867"
+      CACHE_HOST: "valkey"
+      CACHE_PORT: "${CACHE_PORT:-6379}"
+      CACHE_PASSWORD: "${CACHE_PASSWORD:?CACHE_PASSWORD is required}"
+      NEXTCLOUD_URL: "http://app"
+      ENABLE_NOTIFY_PUSH: "${ENABLE_NOTIFY_PUSH:-true}"
+    networks:
+      app_internal:
+        aliases:
+          - push
+          - nextcloud-push
+    depends_on:
+      app-unique-org-dedicated:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    profiles:
+      - unique-org-dedicated
+    labels:
+      <<: *common-labels
+      com.stratum-core.workload: "nextcloud-push"
+      com.stratum-core.role: "push"
+      com.stratum-core.scenario: "unique-org-dedicated"
+
+  # ==========================================================================
+  # PRIVATE ENGINES (Confined Exclusively to `app_internal` — internal: true)
+  # ==========================================================================
+  postgres:
+    <<: *defaults
+    image: ${POSTGRES_IMAGE:-postgres}:${POSTGRES_VERSION:-16-alpine}
+    container_name: stratum-app-${TENANT_ORG:-tenant}-${APP_PROJECT:-nextcloud}-postgres
+    init: true
+    shm_size: 256m
+    command: ["postgres", "-c", "password_encryption=scram-sha-256"]
+    environment:
+      TZ: "${TZ:-UTC}"
+      POSTGRES_DB: "${DB_NAME:-${TENANT_ORG:-tenant}_${APP_PROJECT:-nextcloud}}"
+      POSTGRES_USER: "${DB_USER:-${TENANT_ORG:-tenant}_${APP_PROJECT:-nextcloud}}"
+      POSTGRES_PASSWORD: "${DB_PASSWORD:?DB_PASSWORD is required}"
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres_data:/var/lib/postgresql/data:rw
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777,nosuid,nodev,noexec
+      - /var/run/postgresql:size=16m,mode=1777,nosuid,nodev,noexec
+    networks:
+      app_internal:
+        aliases:
+          - postgres
+          - db-relational
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    deploy:
+      resources:
+        limits:
+          cpus: "${POSTGRES_CPU_LIMIT:-1.0}"
+          memory: "${POSTGRES_MEM_LIMIT:-512M}"
+          pids: 100
+        reservations:
+          memory: "128M"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    profiles:
+      - multi-org-dedicated
+      - unique-org-dedicated
+    labels:
+      <<: *common-labels
+      com.stratum-core.workload: "nextcloud-postgres"
+      com.stratum-core.role: "private-relational-db"
+      com.stratum-core.scenario: "${STRATUM_SCENARIO:-dedicated}"
+
+  valkey:
+    <<: *defaults
+    image: ${STRATUM_CACHE_IMAGE:-valkey/valkey}:${STRATUM_CACHE_VERSION:-8.1-alpine}
+    container_name: stratum-app-${TENANT_ORG:-tenant}-${APP_PROJECT:-nextcloud}-valkey
+    init: true
+    user: "999:1000"
+    read_only: true
+    environment:
+      TZ: "${TZ:-UTC}"
+      VALKEY_PASSWORD: "${CACHE_PASSWORD:?CACHE_PASSWORD is required}"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        umask 077
+        printf 'user default on >%s ~* &* +@all -acl -config -module -debug -shutdown -save -bgsave -bgrewriteaof -replicaof -slaveof\n' "$$VALKEY_PASSWORD" > /tmp/users.acl
+        chmod 600 /tmp/users.acl
+        exec valkey-server --aclfile /tmp/users.acl --save "" --appendonly no --maxmemory "${VALKEY_MAXMEMORY:-256mb}" --maxmemory-policy "${VALKEY_MAXMEMORY_POLICY:-allkeys-lru}" --tcp-backlog 511 --timeout 300 --dir /data
+    tmpfs:
+      - /tmp:size=16m,mode=1777,nosuid,nodev,noexec
+      - /data:size=16m,mode=0700,uid=999,gid=1000,nosuid,nodev,noexec
+    networks:
+      app_internal:
+        aliases:
+          - valkey
+          - cache
+          - valkey-bus
+          - redis
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    deploy:
+      resources:
+        limits:
+          cpus: "${VALKEY_CPU_LIMIT:-0.5}"
+          memory: "${VALKEY_MEM_LIMIT:-384M}"
+          pids: 50
+        reservations:
+          memory: "32M"
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$VALKEY_PASSWORD\" valkey-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 3s
+    profiles:
+      - multi-org-dedicated
+      - unique-org-dedicated
+    labels:
+      <<: *common-labels
+      com.stratum-core.workload: "nextcloud-valkey"
+      com.stratum-core.role: "private-cache"
+      com.stratum-core.scenario: "${STRATUM_SCENARIO:-dedicated}"
+
 networks:
   tenant_network:
     name: ${TENANT_NETWORK:-stratum_${TENANT_ORG:-tenant}_internal}
     external: true
+  stratum_applications:
+    name: ${STRATUM_APPLICATIONS_NETWORK:-stratum_applications}
+    external: true
+  app_internal:
+    name: ${APP_INTERNAL_NETWORK:-stratum_${APP_PROJECT:-nextcloud}_internal}
+    driver: bridge
+    internal: true
+    enable_ipv6: false
 
 volumes:
   nextcloud_data:
     name: stratum-app-${TENANT_ORG:-tenant}-${APP_PROJECT:-nextcloud}-data
+  postgres_data:
+    name: stratum-app-${TENANT_ORG:-tenant}-${APP_PROJECT:-nextcloud}-postgres-data
