@@ -1,0 +1,43 @@
+# ============================================================================
+# STRATUM-CORE — Nextcloud Build Context Exclusions
+# Repository: stratum-nextcloud
+# Isolation by design, not by discipline.
+# ============================================================================
+
+# Git, CI, and IDE metadata
+.git
+.github/
+.gitignore
+.gitattributes
+.cursorrules
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Secrets and local environment overrides
+.env
+.env.*
+*.secret
+*.key
+*.pem
+
+# Documentation, audits, and Compose orchestrators
+*.md
+docs/
+docker-compose*.yml
+renovate.json
+LICENSE
+
+# Runtime data, volumes, backups, and temporary artifacts
+data/
+volumes/
+postgres_data/
+redis_data/
+nextcloud_data/
+backups/
+tmp/
+*.tar.gz
+*.sql
+*.dump
+*.log

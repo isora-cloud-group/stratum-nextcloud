@@ -154,6 +154,7 @@ x-cron-common: &cron-common
   image: ${NEXTCLOUD_IMAGE:-stratum-nextcloud}:${NEXTCLOUD_IMAGE_TAG:-3.0.0}
   entrypoint: /cron.sh
   init: true
+  read_only: true
   environment:
     TZ: "${TZ:-UTC}"
   volumes:
@@ -162,6 +163,11 @@ x-cron-common: &cron-common
     - /tmp:size=${NC_CRON_TMPFS_SIZE:-512m},mode=1777,nosuid,nodev,exec
   security_opt:
     - no-new-privileges:true
+  cap_drop:
+    - ALL
+  cap_add:
+    - SETGID
+    - SETUID
   deploy:
     resources:
       limits:
@@ -182,6 +188,7 @@ x-push-common: &push-common
   image: ${NEXTCLOUD_IMAGE:-stratum-nextcloud}:${NEXTCLOUD_IMAGE_TAG:-3.0.0}
   init: true
   user: "33:33"
+  read_only: true
   entrypoint:
     - /bin/sh
     - -c
@@ -219,6 +226,8 @@ x-push-common: &push-common
     - /tmp:size=16m,mode=1777,nosuid,nodev,noexec
   security_opt:
     - no-new-privileges:true
+  cap_drop:
+    - ALL
   deploy:
     resources:
       limits:

@@ -6,16 +6,16 @@
 # ============================================================================
 #
 # Component ......... init-nextcloud.sh
-# Function .......... 100% Unattended, self-healing automated configuration of:
-#                     - Reverse proxy trust chain (Cloudflare, WARP, Docker)
-#                     - High-concurrency Redis locking & APCu local cache
+# Function .......... 100% Unattended, offline-first automated configuration of:
+#                     - Reverse proxy trust chain (offline Cloudflare CIDRs + Docker)
+#                     - High-concurrency Valkey locking & APCu local cache (phpredis)
 #                     - System background cron scheduler (background:cron)
 #                     - Automated disk hygiene (trash, version & activity auto-prune)
 #                     - Database index tuning & cold-start repair
 #                     - Autonomous background watchdog for delayed initial boots
-#                     - Preview generator scaling & notify_push WebSockets
-# Revision .......... 2.4.0
-# Status ............ Production (Unattended & Scalable)
+#                     - Build-packaged previewgenerator & notify_push activation
+# Revision .......... 3.0.0
+# Status ............ Production (Zero Runtime Egress Default)
 # ============================================================================
 
 set -euo pipefail
@@ -27,7 +27,6 @@ LOCK_FILE="/tmp/stratum_init.lock"
 # 1. Helper Functions
 # ----------------------------------------------------------------------------
 
-# Secure OCC execution preventing shell injection and user mismatch
 run_occ() {
     if [ ! -f /var/www/html/occ ]; then
         return 1
@@ -43,7 +42,6 @@ run_occ() {
     fi
 }
 
-# Verifies if Nextcloud core is fully installed and operational
 is_nextcloud_installed() {
     if [ -f /var/www/html/config/config.php ]; then
         local status_out
@@ -53,6 +51,25 @@ is_nextcloud_installed() {
         fi
     fi
     return 1
+}
+
+is_valid_cidr_or_ip() {
+    local candidate="$1"
+    if [[ "$candidate" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?$ ]] || [[ "$candidate" =~ ^[0-9a-fA-F:]+(/[0-9]{1,3})?$ ]]; then
+        return 0
+    fi
+    return 1
+}
+
+# Stages pre-packaged build-time apps from /opt/stratum-apps if absent in volume
+ensure_packaged_app_staged() {
+    local app_name="$1"
+    if [ ! -d "/var/www/html/custom_apps/${app_name}" ] && [ ! -d "/var/www/html/apps/${app_name}" ]; then
+        if [ -d "/opt/stratum-apps/${app_name}" ]; then
+            echo "[Stratum-Init] -> Staging pre-packaged ${app_name} from /opt/stratum-apps..."
+            cp -a "/opt/stratum-apps/${app_name}" "/var/www/html/custom_apps/${app_name}" 2>/dev/null || true
+        fi
+    fi
 }
 
 # ----------------------------------------------------------------------------
@@ -67,98 +84,120 @@ apply_maintenance_and_repair() {
         run_occ db:add-missing-primary-keys --no-interaction || true
     fi
 
-    # Ensure executable permissions on notify_push binary across custom_apps and apps
-    local push_bin
-    push_bin="$(find /var/www/html/custom_apps /var/www/html/apps -name notify_push -type f 2>/dev/null | head -n 1 || true)"
-    if [ -n "$push_bin" ] && [ -f "$push_bin" ]; then
-        chmod +x "$push_bin" 2>/dev/null || true
+    # Stage pre-packaged apps if upgrading an existing persistent volume
+    if [ "${ENABLE_PREVIEW_GENERATOR:-true}" = "true" ]; then
+        ensure_packaged_app_staged "previewgenerator"
+    fi
+    if [ "${ENABLE_NOTIFY_PUSH:-true}" = "true" ]; then
+        ensure_packaged_app_staged "notify_push"
     fi
 
-    # Apply dynamic Apache MPM Prefork concurrency limits if defined by operator
-    if [ -n "${APACHE_MAX_REQUEST_WORKERS:-}" ] && [ -f /etc/apache2/conf-available/stratum-mpm.conf ]; then
-        sed -i "s/MaxRequestWorkers .*/MaxRequestWorkers ${APACHE_MAX_REQUEST_WORKERS}/" /etc/apache2/conf-available/stratum-mpm.conf 2>/dev/null || true
-    fi
+    # Ensure executable permissions on notify_push binaries across custom_apps and apps
+    local arch
+    arch="$(uname -m)"
+    [ "$arch" = "arm64" ] && arch="aarch64"
+    for push_bin in \
+        "/var/www/html/custom_apps/notify_push/bin/${arch}/notify_push" \
+        "/var/www/html/apps/notify_push/bin/${arch}/notify_push"; do
+        if [ -f "$push_bin" ]; then
+            chmod +x "$push_bin" 2>/dev/null || true
+        fi
+    done
 }
 
 # ----------------------------------------------------------------------------
 # 3. Primary Architecture Configuration (Runs on First Boot)
 # ----------------------------------------------------------------------------
 apply_initial_configuration() {
-    echo "[Stratum-Init] -> Applying initial system architecture configuration..."
+    echo "[Stratum-Init] -> Applying initial system architecture configuration (offline-first)..."
 
     # Reverse Proxy Chain & Client Real IP Preservation
     run_occ config:system:set forwarded_for_headers 0 --value='HTTP_X_FORWARDED_FOR'
 
     local idx=0
 
-    # A. Register Cloudflare Edge & WARP ranges (IPv4 and IPv6)
+    # A. Register Cloudflare Edge & WARP CIDRs (Offline Static List by Default)
     if [ "${TRUST_CLOUDFLARE_IPS:-true}" = "true" ]; then
-        echo "[Stratum-Init] -> Registering Cloudflare Edge & WARP IP CIDRs..."
-        local cf_ips_v4
-        cf_ips_v4="$(curl -sf --connect-timeout 5 https://www.cloudflare.com/ips-v4 || true)"
+        local cf_ips_v4=""
+        local cf_ips_v6=""
 
-        if [ -n "$cf_ips_v4" ]; then
-            for ip in $cf_ips_v4; do
-                run_occ config:system:set trusted_proxies $idx --value="$ip"
-                idx=$((idx+1))
-            done
+        if [ "${FETCH_CLOUDFLARE_IPS:-false}" = "true" ]; then
+            echo "[Stratum-Init] -> FETCH_CLOUDFLARE_IPS=true: querying live Cloudflare IP ranges..."
+            cf_ips_v4="$(curl -fsS --connect-timeout 5 https://www.cloudflare.com/ips-v4 2>/dev/null || true)"
+            cf_ips_v6="$(curl -fsS --connect-timeout 5 https://www.cloudflare.com/ips-v6 2>/dev/null || true)"
         else
-            echo "[Stratum-Init] Notice: Using fallback Cloudflare IPv4 CIDR list."
-            for ip in 173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22; do
-                run_occ config:system:set trusted_proxies $idx --value="$ip"
-                idx=$((idx+1))
-            done
+            echo "[Stratum-Init] -> Registering offline pre-packaged Cloudflare Edge & WARP CIDRs..."
         fi
 
-        local cf_ips_v6
-        cf_ips_v6="$(curl -sf --connect-timeout 5 https://www.cloudflare.com/ips-v6 || true)"
-        if [ -n "$cf_ips_v6" ]; then
-            for ip in $cf_ips_v6; do
-                run_occ config:system:set trusted_proxies $idx --value="$ip"
-                idx=$((idx+1))
-            done
-        else
-            for ip in 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32; do
-                run_occ config:system:set trusted_proxies $idx --value="$ip"
-                idx=$((idx+1))
-            done
+        if [ -z "$cf_ips_v4" ] && [ -r /etc/stratum/cloudflare-ips-v4.txt ]; then
+            cf_ips_v4="$(cat /etc/stratum/cloudflare-ips-v4.txt)"
         fi
+        if [ -z "$cf_ips_v4" ]; then
+            cf_ips_v4="173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22"
+        fi
+
+        set -f
+        for ip in $cf_ips_v4; do
+            if is_valid_cidr_or_ip "$ip"; then
+                run_occ config:system:set trusted_proxies "$idx" --value="$ip"
+                idx=$((idx+1))
+            fi
+        done
+
+        if [ -z "$cf_ips_v6" ] && [ -r /etc/stratum/cloudflare-ips-v6.txt ]; then
+            cf_ips_v6="$(cat /etc/stratum/cloudflare-ips-v6.txt)"
+        fi
+        if [ -z "$cf_ips_v6" ]; then
+            cf_ips_v6="2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32"
+        fi
+
+        for ip in $cf_ips_v6; do
+            if is_valid_cidr_or_ip "$ip"; then
+                run_occ config:system:set trusted_proxies "$idx" --value="$ip"
+                idx=$((idx+1))
+            fi
+        done
+        set +f
 
         # Cloudflare Zero Trust / WARP egress subnet
-        run_occ config:system:set trusted_proxies $idx --value='104.28.0.0/14'
+        run_occ config:system:set trusted_proxies "$idx" --value='104.28.0.0/14'
         idx=$((idx+1))
     fi
 
-    # B. Register Docker & RFC 1918 private subnets
+    # B. Register scoped Docker internal bridge pool (172.16.0.0/12 + loopback)
     if [ "${TRUST_DOCKER_SUBNETS:-true}" = "true" ]; then
-        run_occ config:system:set trusted_proxies $idx --value='172.16.0.0/12'
+        run_occ config:system:set trusted_proxies "$idx" --value='172.16.0.0/12'
         idx=$((idx+1))
-        run_occ config:system:set trusted_proxies $idx --value='10.0.0.0/8'
-        idx=$((idx+1))
-        run_occ config:system:set trusted_proxies $idx --value='192.168.0.0/16'
-        idx=$((idx+1))
-        run_occ config:system:set trusted_proxies $idx --value='127.0.0.1/32'
+        run_occ config:system:set trusted_proxies "$idx" --value='127.0.0.1/32'
         idx=$((idx+1))
     fi
 
-    # C. Register custom user-defined trusted proxy CIDRs
+    # C. Register custom user-defined trusted proxy CIDRs (glob-safe & validated)
     if [ -n "${ADDITIONAL_TRUSTED_PROXIES:-}" ]; then
+        set -f
         for custom_ip in ${ADDITIONAL_TRUSTED_PROXIES//,/ }; do
-            run_occ config:system:set trusted_proxies $idx --value="$custom_ip"
-            idx=$((idx+1))
+            if is_valid_cidr_or_ip "$custom_ip"; then
+                run_occ config:system:set trusted_proxies "$idx" --value="$custom_ip"
+                idx=$((idx+1))
+            else
+                echo "[Stratum-Init] Warning: Skipping invalid ADDITIONAL_TRUSTED_PROXIES entry '${custom_ip}'." >&2
+            fi
         done
+        set +f
     fi
 
     # D. Internal Container Aliases in trusted_domains (Prevents notify_push 400 Bad Request)
-    run_occ config:system:set trusted_domains 1 --value="app"
-    run_occ config:system:set trusted_domains 2 --value="localhost"
-    run_occ config:system:set trusted_domains 3 --value="127.0.0.1"
     if [ -n "${NC_DOMAIN:-}" ]; then
         run_occ config:system:set trusted_domains 0 --value="${NC_DOMAIN}"
     fi
+    run_occ config:system:set trusted_domains 1 --value="app"
+    run_occ config:system:set trusted_domains 2 --value="app-${APP_PROJECT:-nextcloud}"
+    run_occ config:system:set trusted_domains 3 --value="localhost"
+    run_occ config:system:set trusted_domains 4 --value="127.0.0.1"
 
-    # High-Concurrency Caching & Transactional Locking (Redis + APCu)
-    echo "[Stratum-Init] -> Configuring APCu local cache & Redis distributed locking..."
+    # High-Concurrency Caching & Transactional Locking (Valkey RESP + APCu)
+    # Note: `\OC\Memcache\Redis` is the nominative phpredis driver speaking RESP2/RESP3 to Valkey 8.1.
+    echo "[Stratum-Init] -> Configuring APCu local cache & Valkey distributed locking (phpredis)..."
     run_occ config:system:set memcache.local --value='\OC\Memcache\APCu'
     run_occ config:system:set memcache.distributed --value='\OC\Memcache\Redis'
     run_occ config:system:set memcache.locking --value='\OC\Memcache\Redis'
@@ -167,7 +206,7 @@ apply_initial_configuration() {
     echo "[Stratum-Init] -> Enabling system background cron scheduler (background:cron)..."
     run_occ background:cron
 
-    # Unattended Disk Hygiene & Auto-Pruning (Prevents disk saturation)
+    # Unattended Disk Hygiene & Auto-Pruning
     echo "[Stratum-Init] -> Setting automated file lifecycle & storage retention policies..."
     run_occ config:system:set trashbin_retention_obligation --value="${NC_TRASHBIN_RETENTION:-auto, 30}"
     run_occ config:system:set versions_retention_obligation --value="${NC_VERSIONS_RETENTION:-auto, 30}"
@@ -180,12 +219,12 @@ apply_initial_configuration() {
 
     # Security & Regional Hardening
     echo "[Stratum-Init] -> Applying security hardening & regional parameters..."
-    run_occ config:system:set cookie_samesite --value="${NC_COOKIE_SAMESITE:-None}"
+    run_occ config:system:set cookie_samesite --value="${NC_COOKIE_SAMESITE:-Lax}"
     run_occ config:system:set maintenance_window_start --value="${NC_MAINTENANCE_WINDOW:-1}" --type=integer
     run_occ config:system:set upgrade.disable-web --value="${NC_DISABLE_WEB_UPGRADE:-true}" --type=boolean
     run_occ config:system:set check_for_working_wellknown_setup --value=false --type=boolean
 
-    # SSRF Protection: block outbound requests to internal subnets unless explicitly enabled by operator
+    # SSRF Protection: block outbound requests to internal subnets unless explicitly enabled
     run_occ config:system:set allow_local_remote_servers --value="${NC_ALLOW_LOCAL_REMOTE_SERVERS:-false}" --type=boolean
 
     if [ -n "${NC_PHONE_REGION:-}" ]; then
@@ -193,31 +232,47 @@ apply_initial_configuration() {
         echo "[Stratum-Init] Default phone region configured: ${NC_PHONE_REGION}"
     fi
 
-    # Preview Generator App Acceleration
+    # Preview Generator Activation (Zero Runtime Download — Build-Packaged Only)
     if [ "${ENABLE_PREVIEW_GENERATOR:-true}" = "true" ]; then
-        echo "[Stratum-Init] -> Configuring previewgenerator extension..."
-        run_occ app:install previewgenerator 2>/dev/null || true
-        run_occ app:enable previewgenerator 2>/dev/null || true
-        run_occ config:app:set previewgenerator squareSizes --value="${PREVIEW_SQUARE_SIZES:-32 256}"
-        run_occ config:app:set previewgenerator widthSizes  --value="${PREVIEW_WIDTH_SIZES:-256 384}"
-        run_occ config:app:set previewgenerator heightSizes --value="${PREVIEW_HEIGHT_SIZES:-256}"
+        ensure_packaged_app_staged "previewgenerator"
+        if [ -d /var/www/html/custom_apps/previewgenerator ] || [ -d /var/www/html/apps/previewgenerator ]; then
+            echo "[Stratum-Init] -> Enabling pre-packaged previewgenerator extension..."
+            run_occ app:enable previewgenerator 2>/dev/null || true
+            run_occ config:app:set previewgenerator squareSizes --value="${PREVIEW_SQUARE_SIZES:-32 256}"
+            run_occ config:app:set previewgenerator widthSizes  --value="${PREVIEW_WIDTH_SIZES:-256 384}"
+            run_occ config:app:set previewgenerator heightSizes --value="${PREVIEW_HEIGHT_SIZES:-256}"
+        else
+            echo "[Stratum-Init] Notice: previewgenerator not packaged in image; skipping offline activation."
+        fi
     fi
 
-    # High-Performance WebSocket Push Daemon (notify_push)
+    # WebSocket Push Activation (notify_push — Build-Packaged Only)
     if [ "${ENABLE_NOTIFY_PUSH:-true}" = "true" ]; then
-        echo "[Stratum-Init] -> Registering notify_push WebSocket daemon..."
-        run_occ app:install notify_push 2>/dev/null || true
-        run_occ app:enable notify_push 2>/dev/null || true
+        ensure_packaged_app_staged "notify_push"
+        if [ -d /var/www/html/custom_apps/notify_push ] || [ -d /var/www/html/apps/notify_push ]; then
+            echo "[Stratum-Init] -> Enabling pre-packaged notify_push WebSocket daemon..."
+            run_occ app:enable notify_push 2>/dev/null || true
 
-        local push_bin
-        push_bin="$(find /var/www/html/custom_apps /var/www/html/apps -name notify_push -type f 2>/dev/null | head -n 1 || true)"
-        if [ -n "$push_bin" ] && [ -f "$push_bin" ]; then
-            chmod +x "$push_bin" 2>/dev/null || true
-            echo "[Stratum-Init] Verified executable permissions on $push_bin"
-        fi
+            local arch push_bin
+            arch="$(uname -m)"
+            [ "$arch" = "arm64" ] && arch="aarch64"
+            push_bin="/var/www/html/custom_apps/notify_push/bin/${arch}/notify_push"
+            if [ -f "$push_bin" ]; then
+                chmod +x "$push_bin" 2>/dev/null || true
+                echo "[Stratum-Init] Verified executable permissions on $push_bin"
+            fi
 
-        if [ -n "${NC_DOMAIN:-}" ]; then
-            run_occ config:app:set notify_push base_endpoint --value="https://${NC_DOMAIN}/push"
+            local base_url=""
+            if [ -n "${OVERWRITECLIURL:-}" ]; then
+                base_url="${OVERWRITECLIURL%/}/push"
+            elif [ -n "${NC_DOMAIN:-}" ]; then
+                base_url="https://${NC_DOMAIN}/push"
+            fi
+            if [ -n "$base_url" ]; then
+                run_occ config:app:set notify_push base_endpoint --value="$base_url"
+            fi
+        else
+            echo "[Stratum-Init] Notice: notify_push not packaged in image; skipping offline activation."
         fi
     fi
 
@@ -228,7 +283,6 @@ apply_initial_configuration() {
     echo "[Stratum-Init] ==================================================="
 }
 
-# Orchestrates execution with lock protection
 execute_stratum_lifecycle() {
     if [ -f "$LOCK_FILE" ]; then
         echo "[Stratum-Init] Notice: Initialization lock active. Another process is provisioning."
@@ -258,14 +312,12 @@ echo "[Stratum-Init] ==================================================="
 echo "[Stratum-Init] Initializing Stratum Sovereign Nextcloud Workload..."
 echo "[Stratum-Init] ==================================================="
 
-# Check if Nextcloud is already installed and healthy right now
 if is_nextcloud_installed; then
     echo "[Stratum-Init] Nextcloud installation confirmed healthy."
     execute_stratum_lifecycle
     exit 0
 fi
 
-# Otherwise, wait up to 45 seconds for core installation to commit synchronously
 echo "[Stratum-Init] Nextcloud core installation not yet committed. Awaiting auto-install..."
 MAX_WAIT=45
 WAITED=0
@@ -279,14 +331,11 @@ while [ $WAITED -lt $MAX_WAIT ]; do
     WAITED=$((WAITED + 3))
 done
 
-# If Nextcloud is still not installed (e.g. database still initializing or web wizard pending),
-# do NOT abandon configuration! Spawn an autonomous background watchdog and exit cleanly
-# so that Apache starts serving HTTP immediately.
 echo "[Stratum-Init] Notice: Installation is still in progress or pending web wizard."
 echo "[Stratum-Init] Spawning autonomous background watchdog daemon to complete setup upon install..."
 
 watchdog_task() {
-    WATCHDOG_MAX=900 # 15 minutes max
+    WATCHDOG_MAX=900
     WATCHDOG_TIME=0
     while [ $WATCHDOG_TIME -lt $WATCHDOG_MAX ]; do
         sleep 5
