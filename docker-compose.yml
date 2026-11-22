@@ -5,43 +5,21 @@
 # ============================================================================
 #
 # Component ......... nextcloud
-# Function .......... Sovereign multi-tenant collaboration, file synchronization,
-#                     WebDAV storage, and office suite operating as a pure
-#                     consumer workload inside an organization island.
+# Function .......... Sovereign multi-tenant / mono-org collaboration, WebDAV
+#                     storage, background cron, and notify_push WebSockets.
 # Artifact .......... docker-compose.yml
-# Revision .......... 2.4.0
-# Status ............ Production (Unattended & Scalable)
+# Revision .......... 3.0.0
+# Status ............ Production (Explicit Scenarios — Zero Unprofiled Services)
 #
 # ----------------------------------------------------------------------------
-# 1. ARCHITECTURAL CONTRACT & DELEGATION OF RESPONSIBILITIES
+# SUPPORTED SCENARIOS (EXPLICIT PROFILES)
 # ----------------------------------------------------------------------------
-# - Pure Consumer Workload:
-#     * Hosts NO public reverse proxy (ingress is terminated by stratum-org).
-#     * Hosts NO central persistence daemons in production (consumed via
-#       split-horizon L4 proxy stratum-database-nginx:5432; dedicated sovereign
-#       Redis hosted by the tenant island or provisioned locally in standalone).
-#     * Publishes ZERO ports to physical host interfaces (0.0.0.0 / 127.0.0.1).
-# - Network Confinement:
-#     * Attached exclusively to the organization internal network
-#       (stratum_${TENANT_ORG}_internal) via `external: true`.
-# - Dual Operational Modes:
-#     * Production: Connects directly to stratum-org and stratum-core.
-#     * Standalone (--profile standalone): Emulates persistence locally with
-#       dedicated PostgreSQL 16 and Redis 7 for staging/developer isolation.
-# - High-Performance WebSockets:
-#     * Dedicated push service executing notify_push eliminates HTTP client polling.
-# - Decoupled Asynchronous Processing:
-#     * Dedicated cron service running /cron.sh ensures background jobs commit cleanly.
-# - 100% Unattended Operations:
-#     * Self-healing cold start with automated database consistency verification.
-#     * Autonomous background watchdog resolving delayed cold-start installations.
-#     * Automated trash, version, and activity log pruning prevents disk exhaustion.
-#     * In-memory Redis locking and APCu eliminate database table locks.
-#     * Lifecycle hooks attached to /docker-entrypoint-hooks.d/before-starting/.
-# - Tenant Agnosticism:
-#     * All identifiers, network names, database names, and labels are
-#       parameterized by ${TENANT_ORG}.
-#
+#   1. multi-org             : App/cron/push on `tenant_network`, consuming central
+#                              PostgreSQL via `stratum-database-nginx` and org
+#                              Valkey 8.1 ACL at `valkey`.
+#   2. multi-org-dedicated   : Added in next step.
+#   3. unique-org-dedicated  : Added in next step.
+#   4. standalone            : Added in subsequent step.
 # ============================================================================
 
 x-defaults: &defaults
@@ -53,428 +31,267 @@ x-defaults: &defaults
       max-file: "3"
       compress: "true"
 
-name: stratum-app-${TENANT_ORG:-tenant}-nextcloud
+x-common-labels: &common-labels
+  org.opencontainers.image.authors: "Sandra Gabriela Puerto Torres / Isora Cloud Group <contact@isora.com.co>"
+  org.opencontainers.image.vendor: "Isora Cloud Group"
+  com.isora.website: "https://stratum.isora.com.co"
+  com.isora.security: "security@isora.com.co"
+  com.stratum-core.repository: "stratum-nextcloud"
+  com.stratum-core.component: "consumer-workload"
+  com.stratum-core.project: "${APP_PROJECT:-nextcloud}"
+  com.stratum-core.organization: "${TENANT_ORG:-tenant}"
+  com.stratum-core.revision: "3.0.0"
+  com.stratum-core.slogan: "Isolation by design, not by discipline."
+
+x-app-env-common: &app-env-common
+  TZ: "${TZ:-UTC}"
+  APP_PROJECT: "${APP_PROJECT:-nextcloud}"
+  NC_DOMAIN: "${NC_DOMAIN:?NC_DOMAIN is required}"
+
+  # Uniform Persistence Contract mapped to Nextcloud PostgreSQL variables
+  POSTGRES_PORT: "${DB_PORT:-5432}"
+  POSTGRES_DB: "${DB_NAME:-${TENANT_ORG:-tenant}_${APP_PROJECT:-nextcloud}}"
+  POSTGRES_USER: "${DB_USER:-${TENANT_ORG:-tenant}_${APP_PROJECT:-nextcloud}}"
+  POSTGRES_PASSWORD: "${DB_PASSWORD:?DB_PASSWORD is required}"
+  POSTGRES_SSLMODE: "${DB_SSLMODE:-prefer}"
+
+  # Uniform Cache Contract mapped to phpredis (nominative RESP compatibility for Valkey 8.1)
+  REDIS_HOST_PORT: "${CACHE_PORT:-6379}"
+  REDIS_HOST_PASSWORD: "${CACHE_PASSWORD:?CACHE_PASSWORD is required}"
+
+  # Administrator First-Boot Bootstrap
+  NEXTCLOUD_ADMIN_USER: "${NC_ADMIN_USER:-stratum_admin}"
+  NEXTCLOUD_ADMIN_PASSWORD: "${NC_ADMIN_PASSWORD:?NC_ADMIN_PASSWORD is required}"
+
+  # Reverse Proxy Trust Chain
+  NEXTCLOUD_TRUSTED_DOMAINS: "${NC_DOMAIN:?NC_DOMAIN is required} app app-${APP_PROJECT:-nextcloud} localhost 127.0.0.1"
+  OVERWRITEPROTOCOL: "https"
+  OVERWRITECLIURL: "https://${NC_DOMAIN:?NC_DOMAIN is required}"
+  OVERWRITEHOST: "${NC_DOMAIN:?NC_DOMAIN is required}"
+
+  # PHP & Concurrency Bounds
+  PHP_MEMORY_LIMIT: "${PHP_MEMORY_LIMIT:-1024M}"
+  PHP_UPLOAD_LIMIT: "${PHP_UPLOAD_LIMIT:-16G}"
+  APACHE_MAX_REQUEST_WORKERS: "${APACHE_MAX_REQUEST_WORKERS:-20}"
+
+  # Regional, Maintenance & Storage Hygiene
+  NC_PHONE_REGION: "${NC_PHONE_REGION:-}"
+  NC_MAINTENANCE_WINDOW: "${NC_MAINTENANCE_WINDOW:-1}"
+  NC_COOKIE_SAMESITE: "${NC_COOKIE_SAMESITE:-Lax}"
+  NC_DISABLE_WEB_UPGRADE: "${NC_DISABLE_WEB_UPGRADE:-true}"
+  NC_ALLOW_LOCAL_REMOTE_SERVERS: "${NC_ALLOW_LOCAL_REMOTE_SERVERS:-false}"
+  NC_TRASHBIN_RETENTION: "${NC_TRASHBIN_RETENTION:-auto, 30}"
+  NC_VERSIONS_RETENTION: "${NC_VERSIONS_RETENTION:-auto, 30}"
+  NC_ACTIVITY_RETENTION: "${NC_ACTIVITY_RETENTION:-14}"
+
+  # Initialization Flags (Zero Runtime Egress by Default)
+  TRUST_CLOUDFLARE_IPS: "${TRUST_CLOUDFLARE_IPS:-true}"
+  FETCH_CLOUDFLARE_IPS: "${FETCH_CLOUDFLARE_IPS:-false}"
+  TRUST_DOCKER_SUBNETS: "${TRUST_DOCKER_SUBNETS:-true}"
+  ADDITIONAL_TRUSTED_PROXIES: "${ADDITIONAL_TRUSTED_PROXIES:-}"
+  ENABLE_MISSING_INDICES: "${ENABLE_MISSING_INDICES:-true}"
+  ENABLE_PREVIEW_GENERATOR: "${ENABLE_PREVIEW_GENERATOR:-true}"
+  PREVIEW_SQUARE_SIZES: "${PREVIEW_SQUARE_SIZES:-32 256}"
+  PREVIEW_WIDTH_SIZES: "${PREVIEW_WIDTH_SIZES:-256 384}"
+  PREVIEW_HEIGHT_SIZES: "${PREVIEW_HEIGHT_SIZES:-256}"
+  ENABLE_NOTIFY_PUSH: "${ENABLE_NOTIFY_PUSH:-true}"
+
+x-app-common: &app-common
+  <<: *defaults
+  build:
+    context: .
+    dockerfile: Dockerfile
+    args:
+      NEXTCLOUD_VERSION: ${NEXTCLOUD_VERSION:-31-apache}
+  image: ${NEXTCLOUD_IMAGE:-stratum-nextcloud}:${NEXTCLOUD_IMAGE_TAG:-3.0.0}
+  pull_policy: build
+  init: true
+  shm_size: 256m
+  volumes:
+    - nextcloud_data:/var/www/html
+    - ./scripts/init-nextcloud.sh:/docker-entrypoint-hooks.d/before-starting/init-nextcloud.sh:ro
+  tmpfs:
+    - /tmp:size=${NC_TMPFS_SIZE:-1024m},mode=1777,nosuid,nodev,exec
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  cap_add:
+    - CHOWN
+    - DAC_OVERRIDE
+    - FOWNER
+    - SETGID
+    - SETUID
+    - NET_BIND_SERVICE
+  deploy:
+    resources:
+      limits:
+        cpus: "${NEXTCLOUD_CPU_LIMIT:-2.0}"
+        memory: "${NEXTCLOUD_MEM_LIMIT:-2G}"
+        pids: ${NEXTCLOUD_PIDS_LIMIT:-300}
+      reservations:
+        memory: "512M"
+  healthcheck:
+    test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:80/status.php || exit 1"]
+    interval: 15s
+    timeout: 5s
+    retries: 5
+    start_period: 30s
+
+x-cron-common: &cron-common
+  <<: *defaults
+  image: ${NEXTCLOUD_IMAGE:-stratum-nextcloud}:${NEXTCLOUD_IMAGE_TAG:-3.0.0}
+  entrypoint: /cron.sh
+  init: true
+  environment:
+    TZ: "${TZ:-UTC}"
+  volumes:
+    - nextcloud_data:/var/www/html
+  tmpfs:
+    - /tmp:size=${NC_CRON_TMPFS_SIZE:-512m},mode=1777,nosuid,nodev,exec
+  security_opt:
+    - no-new-privileges:true
+  deploy:
+    resources:
+      limits:
+        cpus: "0.5"
+        memory: "${NEXTCLOUD_CRON_MEM_LIMIT:-1G}"
+        pids: 50
+      reservations:
+        memory: "256M"
+  healthcheck:
+    test: ["CMD-SHELL", "pgrep -f cron.sh >/dev/null || exit 1"]
+    interval: 30s
+    timeout: 5s
+    retries: 3
+    start_period: 15s
+
+x-push-common: &push-common
+  <<: *defaults
+  image: ${NEXTCLOUD_IMAGE:-stratum-nextcloud}:${NEXTCLOUD_IMAGE_TAG:-3.0.0}
+  init: true
+  user: "33:33"
+  entrypoint:
+    - /bin/sh
+    - -c
+    - |
+      if [ "$${ENABLE_NOTIFY_PUSH:-true}" != "true" ]; then
+        echo "[Stratum-Push] notify_push disabled by configuration. Standing by."
+        exec sleep infinity
+      fi
+      ARCH="$$(uname -m)"
+      [ "$$ARCH" = "arm64" ] && ARCH="aarch64"
+      echo "[Stratum-Push] Awaiting notify_push binary (arch=$$ARCH) and config.php..."
+      BINARY=""
+      while [ -z "$$BINARY" ] || [ ! -x "$$BINARY" ] || [ ! -f /var/www/html/config/config.php ]; do
+        for candidate in \
+          "/var/www/html/custom_apps/notify_push/bin/$$ARCH/notify_push" \
+          "/var/www/html/apps/notify_push/bin/$$ARCH/notify_push"; do
+          if [ -x "$$candidate" ]; then
+            BINARY="$$candidate"
+            break
+          fi
+        done
+        if [ -z "$$BINARY" ]; then
+          BINARY=$$(find /var/www/html/custom_apps /var/www/html/apps -path "*/$$ARCH/notify_push" -type f 2>/dev/null | head -n 1 || true)
+        fi
+        [ -n "$$BINARY" ] && [ -x "$$BINARY" ] && [ -f /var/www/html/config/config.php ] && break
+        sleep 5
+      done
+      ENC_PASS="$$(php -r 'echo rawurlencode((string)getenv("CACHE_PASSWORD"));')"
+      export REDIS_URL="redis://:$${ENC_PASS}@$${CACHE_HOST}:$${CACHE_PORT}"
+      echo "[Stratum-Push] Found notify_push binary at $$BINARY. Starting daemon..."
+      exec "$$BINARY" /var/www/html/config/config.php
+  volumes:
+    - nextcloud_data:/var/www/html:ro
+  tmpfs:
+    - /tmp:size=16m,mode=1777,nosuid,nodev,noexec
+  security_opt:
+    - no-new-privileges:true
+  deploy:
+    resources:
+      limits:
+        cpus: "0.5"
+        memory: "128M"
+        pids: 50
+  healthcheck:
+    test: ["CMD-SHELL", "if [ \"$${ENABLE_NOTIFY_PUSH:-true}\" = \"true\" ]; then curl -fsS http://127.0.0.1:7867/test || exit 1; else exit 0; fi"]
+    interval: 15s
+    timeout: 5s
+    retries: 5
+    start_period: 60s
+
+name: stratum-app-${TENANT_ORG:-tenant}-${APP_PROJECT:-nextcloud}
 
 services:
 
-  # --------------------------------------------------------------------------
-  # 1. Nextcloud Application Server (Apache + PHP-FPM + WebDAV Engine)
-  # --------------------------------------------------------------------------
-  app:
-    <<: *defaults
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-        NEXTCLOUD_VERSION: ${NEXTCLOUD_VERSION:-latest}
-    image: ${NEXTCLOUD_IMAGE:-stratum-nextcloud:latest}
-    pull_policy: build
-    container_name: stratum-app-${TENANT_ORG:-tenant}-nextcloud
-    init: true
-    shm_size: 256m
-
-    # --- Local Dev / Staging Port Exposure ---
-    # In Stratum production, ingress is mediated by stratum-org boundary.
-    # For standalone localhost testing without stratum-org, uncomment below:
-    # ports:
-    #   - "${NC_HOST_PORT:-8080}:80"
-
+  # ==========================================================================
+  # SCENARIO 1: MULTI-ORG (Sovereign Organization Island + Shared Core DB)
+  # ==========================================================================
+  app-multi-org:
+    <<: *app-common
+    container_name: stratum-app-${TENANT_ORG:-tenant}-${APP_PROJECT:-nextcloud}
     environment:
-      # --- System Environment & International Timezone ---
-      TZ: "${TZ:-UTC}"
-
-      # --- Database Connection (Split-Horizon in Prod / Local in Standalone) ---
-      POSTGRES_HOST: "${POSTGRES_HOST:-stratum-database-nginx}"
-      POSTGRES_PORT: "${POSTGRES_PORT:-5432}"
-      POSTGRES_DB: "${POSTGRES_DB:-${TENANT_ORG:-tenant}_nextcloud}"
-      POSTGRES_USER: "${POSTGRES_USER:-stratum_admin}"
-      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
-      POSTGRES_SSLMODE: "${POSTGRES_SSLMODE:-prefer}"
-
-      # --- Sovereign In-Memory Engine (Cache, Sessions & Locking) ---
-      REDIS_HOST: "${REDIS_HOST:-redis}"
-      REDIS_HOST_PORT: "${REDIS_PORT:-6379}"
-      REDIS_HOST_PASSWORD: "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"
-
-      # --- Administrator First-Boot Bootstrap ---
-      NEXTCLOUD_ADMIN_USER: "${NC_ADMIN_USER:-stratum_admin}"
-      NEXTCLOUD_ADMIN_PASSWORD: "${NC_ADMIN_PASSWORD:?NC_ADMIN_PASSWORD is required}"
-
-      # --- Ingress Reverse Proxy & Trust Chain ---
-      # Includes internal container aliases 'app' and 'localhost' to support notify_push self-test
-      NEXTCLOUD_TRUSTED_DOMAINS: "${NC_DOMAIN:?NC_DOMAIN is required} app localhost"
-      OVERWRITEPROTOCOL: "https"
-      OVERWRITECLIURL: "https://${NC_DOMAIN:?NC_DOMAIN is required}"
-      OVERWRITEHOST: "${NC_DOMAIN:?NC_DOMAIN is required}"
-
-      # --- PHP & Resource Bounds ---
-      PHP_MEMORY_LIMIT: "${PHP_MEMORY_LIMIT:-1024M}"
-      PHP_UPLOAD_LIMIT: "${PHP_UPLOAD_LIMIT:-16G}"
-
-      # --- Regional, Maintenance & Storage Hygiene ---
-      NC_PHONE_REGION: "${NC_PHONE_REGION:-}"
-      NC_MAINTENANCE_WINDOW: "${NC_MAINTENANCE_WINDOW:-1}"
-      NC_COOKIE_SAMESITE: "${NC_COOKIE_SAMESITE:-None}"
-      NC_DISABLE_WEB_UPGRADE: "${NC_DISABLE_WEB_UPGRADE:-true}"
-      NC_ALLOW_LOCAL_REMOTE_SERVERS: "${NC_ALLOW_LOCAL_REMOTE_SERVERS:-false}"
-      NC_TRASHBIN_RETENTION: "${NC_TRASHBIN_RETENTION:-auto, 30}"
-      NC_VERSIONS_RETENTION: "${NC_VERSIONS_RETENTION:-auto, 30}"
-      NC_ACTIVITY_RETENTION: "${NC_ACTIVITY_RETENTION:-14}"
-
-      # --- Script Feature Controls ---
-      TRUST_CLOUDFLARE_IPS: "${TRUST_CLOUDFLARE_IPS:-true}"
-      TRUST_DOCKER_SUBNETS: "${TRUST_DOCKER_SUBNETS:-true}"
-      ADDITIONAL_TRUSTED_PROXIES: "${ADDITIONAL_TRUSTED_PROXIES:-}"
-      ENABLE_MISSING_INDICES: "${ENABLE_MISSING_INDICES:-true}"
-      ENABLE_PREVIEW_GENERATOR: "${ENABLE_PREVIEW_GENERATOR:-true}"
-      PREVIEW_SQUARE_SIZES: "${PREVIEW_SQUARE_SIZES:-32 256}"
-      PREVIEW_WIDTH_SIZES: "${PREVIEW_WIDTH_SIZES:-256 384}"
-      PREVIEW_HEIGHT_SIZES: "${PREVIEW_HEIGHT_SIZES:-256}"
-      ENABLE_NOTIFY_PUSH: "${ENABLE_NOTIFY_PUSH:-true}"
-      APACHE_MAX_REQUEST_WORKERS: "${APACHE_MAX_REQUEST_WORKERS:-20}"
-
-    volumes:
-      - nextcloud_data:/var/www/html
-      - ./scripts/init-nextcloud.sh:/docker-entrypoint-hooks.d/before-starting/init-nextcloud.sh:ro
-
-    tmpfs:
-      - /tmp:size=${NC_TMPFS_SIZE:-1024m},mode=1777,nosuid,nodev,exec
-
+      <<: *app-env-common
+      POSTGRES_HOST: "${DB_HOST:-stratum-database-nginx}"
+      REDIS_HOST: "${CACHE_HOST:-valkey}"
+      ENABLE_INTERNAL_PUSH_PROXY: "${ENABLE_INTERNAL_PUSH_PROXY:-false}"
     networks:
       tenant_network:
         aliases:
           - app
           - nextcloud-app
-
-    security_opt:
-      - no-new-privileges:true
-
-    cap_drop:
-      - ALL
-    cap_add:
-      - CHOWN
-      - DAC_OVERRIDE
-      - SETGID
-      - SETUID
-      - NET_BIND_SERVICE
-
-    deploy:
-      resources:
-        limits:
-          cpus: "${NEXTCLOUD_CPU_LIMIT:-2.0}"
-          memory: "${NEXTCLOUD_MEM_LIMIT:-2G}"
-          pids: ${NEXTCLOUD_PIDS_LIMIT:-300}
-        reservations:
-          memory: "512M"
-
-    healthcheck:
-      test: ["CMD-SHELL", "curl -f -s http://127.0.0.1:80/status.php || exit 1"]
-      interval: 15s
-      timeout: 5s
-      retries: 5
-      start_period: 30s
-
+          - app-${APP_PROJECT:-nextcloud}
+    profiles:
+      - multi-org
     labels:
-      org.opencontainers.image.authors: "Sandra Gabriela Puerto Torres / Isora Cloud Group <contact@isora.com.co>"
-      org.opencontainers.image.vendor: "Isora Cloud Group"
-      com.isora.website: "https://stratum.isora.com.co"
-      com.isora.security: "security@isora.com.co"
-      com.stratum-core.component: "consumer-workload"
+      <<: *common-labels
       com.stratum-core.workload: "nextcloud-suite"
-      com.stratum-core.organization: "${TENANT_ORG:-tenant}"
-      com.stratum-core.revision: "2.4.0"
-      com.stratum-core.slogan: "Isolation by design, not by discipline."
+      com.stratum-core.role: "web"
+      com.stratum-core.scenario: "multi-org"
 
-  # --------------------------------------------------------------------------
-  # 2. Automated Background Jobs Worker (System Cron Daemon)
-  # --------------------------------------------------------------------------
-  cron:
-    <<: *defaults
-    image: ${NEXTCLOUD_IMAGE:-stratum-nextcloud:latest}
-    container_name: stratum-app-${TENANT_ORG:-tenant}-nextcloud-cron
-    entrypoint: /cron.sh
-    init: true
-
-    environment:
-      TZ: "${TZ:-UTC}"
-
-    volumes:
-      - nextcloud_data:/var/www/html
-
-    tmpfs:
-      - /tmp:size=${NC_CRON_TMPFS_SIZE:-512m},mode=1777,nosuid,nodev,exec
-
+  cron-multi-org:
+    <<: *cron-common
+    container_name: stratum-app-${TENANT_ORG:-tenant}-${APP_PROJECT:-nextcloud}-cron
     networks:
       - tenant_network
-
-    security_opt:
-      - no-new-privileges:true
-
-    deploy:
-      resources:
-        limits:
-          cpus: "0.5"
-          memory: "${NEXTCLOUD_CRON_MEM_LIMIT:-1G}"
-          pids: 50
-        reservations:
-          memory: "256M"
-
     depends_on:
-      app:
+      app-multi-org:
         condition: service_healthy
-
-    healthcheck:
-      test: ["CMD-SHELL", "pgrep -f cron.sh >/dev/null || exit 1"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 15s
-
+    profiles:
+      - multi-org
     labels:
-      org.opencontainers.image.authors: "Sandra Gabriela Puerto Torres / Isora Cloud Group <contact@isora.com.co>"
-      org.opencontainers.image.vendor: "Isora Cloud Group"
-      com.isora.website: "https://stratum.isora.com.co"
-      com.isora.security: "security@isora.com.co"
-      com.stratum-core.component: "consumer-workload"
+      <<: *common-labels
       com.stratum-core.workload: "nextcloud-cron"
-      com.stratum-core.organization: "${TENANT_ORG:-tenant}"
-      com.stratum-core.revision: "2.4.0"
-      com.stratum-core.slogan: "Isolation by design, not by discipline."
+      com.stratum-core.role: "cron"
+      com.stratum-core.scenario: "multi-org"
 
-  # --------------------------------------------------------------------------
-  # 3. High-Performance WebSockets Daemon (Notify Push)
-  # --------------------------------------------------------------------------
-  push:
-    <<: *defaults
-    image: ${NEXTCLOUD_IMAGE:-stratum-nextcloud:latest}
-    container_name: stratum-app-${TENANT_ORG:-tenant}-nextcloud-push
-    init: true
-    user: "33:33"
-    entrypoint:
-      - /bin/sh
-      - -c
-      - |
-        if [ "$${ENABLE_NOTIFY_PUSH:-true}" != "true" ]; then
-          echo "[Stratum-Push] notify_push disabled by configuration. Standing by."
-          exec sleep infinity
-        fi
-        echo "[Stratum-Push] Awaiting notify_push binary installation and config.php..."
-        BINARY=""
-        while [ -z "$$BINARY" ] || [ ! -f "$$BINARY" ] || [ ! -f /var/www/html/config/config.php ]; do
-          sleep 5
-          BINARY=$$(find /var/www/html/custom_apps /var/www/html/apps -name notify_push -type f 2>/dev/null | head -n 1)
-        done
-        echo "[Stratum-Push] Found notify_push binary at $$BINARY. Starting daemon..."
-        exec "$$BINARY" /var/www/html/config/config.php
-
+  push-multi-org:
+    <<: *push-common
+    container_name: stratum-app-${TENANT_ORG:-tenant}-${APP_PROJECT:-nextcloud}-push
     environment:
       TZ: "${TZ:-UTC}"
       PORT: "7867"
-      REDIS_HOST: "${REDIS_HOST:-redis}"
-      REDIS_PORT: "${REDIS_PORT:-6379}"
-      REDIS_PASSWORD: "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"
-      REDIS_URL: "redis://:${REDIS_PASSWORD}@${REDIS_HOST:-redis}:${REDIS_PORT:-6379}"
+      CACHE_HOST: "${CACHE_HOST:-valkey}"
+      CACHE_PORT: "${CACHE_PORT:-6379}"
+      CACHE_PASSWORD: "${CACHE_PASSWORD:?CACHE_PASSWORD is required}"
       NEXTCLOUD_URL: "http://app"
       ENABLE_NOTIFY_PUSH: "${ENABLE_NOTIFY_PUSH:-true}"
-
-    volumes:
-      - nextcloud_data:/var/www/html:ro
-
     networks:
       tenant_network:
         aliases:
           - push
           - nextcloud-push
-
-    security_opt:
-      - no-new-privileges:true
-
-    deploy:
-      resources:
-        limits:
-          cpus: "0.5"
-          memory: "128M"
-          pids: 50
-
     depends_on:
-      app:
+      app-multi-org:
         condition: service_healthy
-
-    healthcheck:
-      test: ["CMD-SHELL", "if [ \"$${ENABLE_NOTIFY_PUSH:-true}\" = \"true\" ]; then curl -f -s http://127.0.0.1:7867/test || exit 1; else exit 0; fi"]
-      interval: 15s
-      timeout: 5s
-      retries: 5
-      start_period: 60s
-
+    profiles:
+      - multi-org
     labels:
-      org.opencontainers.image.authors: "Sandra Gabriela Puerto Torres / Isora Cloud Group <contact@isora.com.co>"
-      org.opencontainers.image.vendor: "Isora Cloud Group"
-      com.isora.website: "https://stratum.isora.com.co"
-      com.isora.security: "security@isora.com.co"
-      com.stratum-core.component: "consumer-workload"
+      <<: *common-labels
       com.stratum-core.workload: "nextcloud-push"
-      com.stratum-core.organization: "${TENANT_ORG:-tenant}"
-      com.stratum-core.revision: "2.4.0"
-      com.stratum-core.slogan: "Isolation by design, not by discipline."
-
-  # --------------------------------------------------------------------------
-  # 4. Standalone Mode Relational Persistence (Local PostgreSQL 16)
-  # Activated ONLY with: docker compose --profile standalone up -d
-  # Emulates Stratum Core persistence locally for developer tests without infrastructure.
-  # --------------------------------------------------------------------------
-  postgres:
-    <<: *defaults
-    image: ${POSTGRES_IMAGE:-postgres:16-alpine}
-    container_name: stratum-app-${TENANT_ORG:-tenant}-nextcloud-postgres-standalone
-    init: true
-    shm_size: 256m
-
-    environment:
-      TZ: "${TZ:-UTC}"
-      POSTGRES_DB: "${POSTGRES_DB:-${TENANT_ORG:-tenant}_nextcloud}"
-      POSTGRES_USER: "${POSTGRES_USER:-stratum_admin}"
-      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
-      PGDATA: /var/lib/postgresql/data/pgdata
-
-    volumes:
-      - postgres_data:/var/lib/postgresql/data:rw
-
-    networks:
-      tenant_network:
-        aliases:
-          - stratum-database-nginx
-          - postgres
-          - db-gateway
-
-    security_opt:
-      - no-new-privileges:true
-
-    deploy:
-      resources:
-        limits:
-          cpus: "${POSTGRES_CPU_LIMIT:-1.0}"
-          memory: "${POSTGRES_MEM_LIMIT:-512M}"
-          pids: 100
-
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-stratum_admin} -d $${POSTGRES_DB:-${TENANT_ORG:-tenant}_nextcloud}"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 15s
-
-    profiles:
-      - standalone
-      - all
-
-    labels:
-      org.opencontainers.image.authors: "Sandra Gabriela Puerto Torres / Isora Cloud Group <contact@isora.com.co>"
-      org.opencontainers.image.vendor: "Isora Cloud Group"
-      com.isora.website: "https://stratum.isora.com.co"
-      com.isora.security: "security@isora.com.co"
-      com.stratum-core.component: "consumer-workload"
-      com.stratum-core.workload: "standalone-postgres"
-      com.stratum-core.organization: "${TENANT_ORG:-tenant}"
-      com.stratum-core.revision: "2.4.0"
-      com.stratum-core.slogan: "Isolation by design, not by discipline."
-
-  # --------------------------------------------------------------------------
-  # 5. Standalone Mode In-Memory Engine (Local Redis 7)
-  # Activated ONLY with: docker compose --profile standalone up -d
-  # Emulates Stratum Org sovereign cache locally for developer tests without island.
-  # --------------------------------------------------------------------------
-  redis:
-    <<: *defaults
-    image: ${REDIS_IMAGE:-redis:7-alpine}
-    container_name: stratum-app-${TENANT_ORG:-tenant}-nextcloud-redis-standalone
-    init: true
-
-    environment:
-      REDIS_PASSWORD: "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"
-      REDISCLI_AUTH: "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"
-
-    command:
-      - "redis-server"
-      - "--requirepass"
-      - "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"
-      - "--save"
-      - ""
-      - "--appendonly"
-      - "no"
-      - "--maxmemory"
-      - "${REDIS_MEM_LIMIT:-256mb}"
-      - "--maxmemory-policy"
-      - "${REDIS_MAXMEMORY_POLICY:-volatile-lru}"
-      - "--tcp-backlog"
-      - "511"
-      - "--timeout"
-      - "300"
-      - "--rename-command"
-      - "CONFIG"
-      - ""
-      - "--rename-command"
-      - "MODULE"
-      - ""
-      - "--rename-command"
-      - "DEBUG"
-      - ""
-      - "--rename-command"
-      - "SHUTDOWN"
-      - ""
-
-    volumes:
-      - redis_data:/data:rw
-
-    networks:
-      tenant_network:
-        aliases:
-          - redis
-          - nextcloud-redis
-          - stratum-org-${TENANT_ORG:-tenant}-redis
-
-    read_only: true
-
-    tmpfs:
-      - /tmp:size=16m,mode=1777,nosuid,nodev,noexec
-
-    security_opt:
-      - no-new-privileges:true
-
-    cap_drop:
-      - ALL
-    cap_add:
-      - SETGID
-      - SETUID
-
-    deploy:
-      resources:
-        limits:
-          cpus: "${REDIS_CPU_LIMIT:-0.5}"
-          memory: "${REDIS_MEM_LIMIT:-256M}"
-          pids: 50
-
-    healthcheck:
-      test: ["CMD-SHELL", "redis-cli -a \"$${REDIS_PASSWORD}\" ping 2>/dev/null | grep -q PONG"]
-      interval: 5s
-      timeout: 3s
-      retries: 3
-      start_period: 3s
-
-    profiles:
-      - standalone
-      - all
-
-    labels:
-      org.opencontainers.image.authors: "Sandra Gabriela Puerto Torres / Isora Cloud Group <contact@isora.com.co>"
-      org.opencontainers.image.vendor: "Isora Cloud Group"
-      com.isora.website: "https://stratum.isora.com.co"
-      com.isora.security: "security@isora.com.co"
-      com.stratum-core.component: "consumer-workload"
-      com.stratum-core.workload: "standalone-redis"
-      com.stratum-core.organization: "${TENANT_ORG:-tenant}"
-      com.stratum-core.revision: "2.4.0"
-      com.stratum-core.slogan: "Isolation by design, not by discipline."
+      com.stratum-core.role: "push"
+      com.stratum-core.scenario: "multi-org"
 
 networks:
   tenant_network:
@@ -483,8 +300,4 @@ networks:
 
 volumes:
   nextcloud_data:
-    name: stratum-app-${TENANT_ORG:-tenant}-nextcloud-data
-  postgres_data:
-    name: stratum-app-${TENANT_ORG:-tenant}-nextcloud-postgres-data
-  redis_data:
-    name: stratum-app-${TENANT_ORG:-tenant}-nextcloud-redis-data
+    name: stratum-app-${TENANT_ORG:-tenant}-${APP_PROJECT:-nextcloud}-data

@@ -1,0 +1,27 @@
+# ============================================================================
+# STRATUM-CORE — Nextcloud Optional Outbound NAT Override
+# Repository: stratum-nextcloud
+# Isolation by design, not by discipline.
+# ============================================================================
+# OFF BY DEFAULT. Use ONLY when the operator explicitly justifies outbound
+# internet access for the Nextcloud web container (e.g., Nextcloud App Store,
+# external SMTP relay, or Federation).
+#
+# Security Invariant:
+#   - Attaches EXCLUSIVELY the web service (`app-*`) to `stratum_outbound`.
+#   - NEVER attaches `cron`, `push`, `postgres`, or `valkey` to `stratum_outbound`.
+#   - `stratum_outbound` must exist beforehand (`stratum-core/scripts/init-core-networks.sh --with-outbound`).
+#
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.outbound.yml --profile multi-org up -d
+# ============================================================================
+
+services:
+  app-multi-org:
+    networks:
+      stratum_outbound: {}
+
+networks:
+  stratum_outbound:
+    name: ${STRATUM_OUTBOUND_NETWORK:-stratum_outbound}
+    external: true
