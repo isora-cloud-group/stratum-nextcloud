@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [3.0.0] - 2026-11-22
+
+### Added
+- **Explicit 4-Scenario Compose Profiles & Uniform Tier 3 Env Contract:** Replaced unprofiled default services and legacy `all` profile with explicit `multi-org`, `multi-org-dedicated`, `unique-org-dedicated`, and `standalone` profiles (`APP_PROJECT=nextcloud`, uniform `DB_*` & `CACHE_*` contract in `.env.example`).
+- **Dual-Homed Web Invariant & Private `app_internal` (`internal: true`):** In `multi-org-dedicated`, `unique-org-dedicated`, and `standalone`, confined `cron`, `push`, private `postgres:16-alpine` (`scram-sha-256`), and private `valkey/valkey:8.1-alpine` ACL exclusively inside `app_internal` (`internal: true`, `enable_ipv6: false`). Only `app-*` bridges `tenant_network` / `stratum_applications` (with alias `app-${APP_PROJECT}`) and `app_internal`.
+- **Internal Apache `/push` WebSocket Reverse Proxy:** Enabled `mod_proxy`, `mod_proxy_http`, and `mod_proxy_wstunnel` with `/etc/apache2/conf-available/stratum-push-proxy.conf` (controlled via `ENABLE_INTERNAL_PUSH_PROXY` in `scripts/stratum-entrypoint.sh`) so `/push` works in `dedicated` and `standalone` modes without exposing `push` to `stratum_applications`.
+- **Optional Outbound Override (`docker-compose.outbound.yml`):** Off by default; attaches exclusively the web service (`app-*`) to `stratum_outbound` when App Store, SMTP, or Federation egress is explicitly authorized.
+- **Supply Chain, CI & Legal Governance:** Added `.dockerignore`, `renovate.json`, `THIRD-PARTY-NOTICES.md` (flagging AGPL-3.0 upstream components for legal review), and upgraded `.github/workflows/ci.yml` with `actionlint`, `hadolint`, `gitleaks`, `trivy`, 4-profile + `outbound` matrix validation, and standalone Valkey ACL smoke tests.
+
+### Changed
+- **Migration from Redis 7 to Valkey 8.1 ACL (`ADR-0005`):** Replaced `redis:7-alpine` with `valkey/valkey:8.1-alpine` (BSD-3-Clause) running as UID `999:1000`, `read_only: true`, `cap_drop: [ALL]`, `--aclfile /tmp/users.acl` (`0600`) disabling `ACL`/`CONFIG`/`MODULE`/`DEBUG`/`SHUTDOWN`/`SAVE`/`BGSAVE`/`BGREWRITEAOF`/`REPLICAOF`/`SLAVEOF`, `--maxmemory-policy allkeys-lru`, `384M` container memory limit (`256mb` `--maxmemory`), and `REDISCLI_AUTH` healthcheck.
+- **Pinned Base & Runtime Versions (Zero `:latest`):** Pinned `nextcloud:31-apache`, `stratum-nextcloud:3.0.0`, `postgres:16-alpine`, and `valkey/valkey:8.1-alpine` via `.env.example` variables and `Dockerfile` `ARG`s.
+- **Zero Public Ports Policy (`ADR-0007`):** Updated security model and documentation to prohibit `0.0.0.0`/`::` bindings while restricting `standalone` port publication strictly to `127.0.0.1:${APP_LOCAL_PORT:-8080}:80` (with isolated `standalone_local` + `app_internal` bridges).
+- **Documentation & Manual Corrections (`NC-09`):** Documented honest 4-scenario matrix (explaining why standard `unique-org` without dedicated Valkey is omitted), Shared Responsibility, Redis->Valkey drain procedure, and fixed `occ` / `cron.php` / `stratum route` / named-volume backup commands in `docs/MANUAL_DE_USO.md`.
+
+### Security
+- **Eliminated Runtime Internet Egress (`CON-05` / `NC-01`):** Packaged and SHA256-verified `previewgenerator` (`v5.9.0`) and `notify_push` (`v1.4.2`) plus static Cloudflare IPv4/IPv6 CIDR files at build time in `Dockerfile`; replaced `occ app:install` with offline `occ app:enable` and gated live Cloudflare IP fetch behind `FETCH_CLOUDFLARE_IPS=false`.
+- **Capability Dropping & Read-Only Enforcement (`NC-04`):** Enforced `cap_drop: [ALL]`, `read_only: true`, and `no-new-privileges: true` on `cron-*`, `push-*`, `postgres`, and `valkey`, removed `stratum_admin` default `DB_USER`, and URL-encoded `CACHE_PASSWORD` inside `push` without exposing secrets in `argv`.
+- **Hardened Image & Input Validation (`NC-05` / `NC-06` / `NC-08`):** Removed `ghostscript` and kept ImageMagick `PDF` coder at `rights="none"` by default; purged `-dev` build headers after compiling PHP extensions; scoped `RemoteIPInternalProxy` / `trusted_proxies` to `172.16.0.0/12` + `127.0.0.1/32`; validated `APACHE_MAX_REQUEST_WORKERS` and `ADDITIONAL_TRUSTED_PROXIES`; defaulted `NC_COOKIE_SAMESITE` to `Lax`.
+
+---
+
 ## [2.4.0] - 2026-11-05
 
 ### Security & Operational Hardening (Autonomous Watchdog & Discovery)

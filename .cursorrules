@@ -1,20 +1,16 @@
 # .cursorrules — Stratum-Nextcloud Rules for AI and IDE
 
-# 1. Architectural Guardrails
-- Workload connects ONLY to `stratum_${TENANT_ORG}_internal`.
-- Never attach this container directly to `stratum_dmz` or publish host ports to `0.0.0.0` in production.
-- Production persistence:
-  * PostgreSQL: Relational persistence consumed via split-horizon proxy at `stratum-database-nginx:5432`.
-  * Redis: In-memory cache & distributed locking consumed via sovereign tenant Redis `stratum-org-${TENANT_ORG}-redis:6379`.
-- Standalone mode:
-  * Emulates persistence locally using Docker Compose profiles (`--profile standalone`) with dedicated PostgreSQL and Redis containers.
-- Execution boundaries:
-  * Dedicated container `cron` for background jobs via `/cron.sh`.
-  * Dedicated container `push` for real-time WebSockets via `notify_push`.
-  * Enforce `no-new-privileges: true` and minimal required Linux capabilities.
-  * Maintain `tmpfs: /tmp` for fast volatile operations.
+# 1. Architectural Guardrails (v3.0.0)
+- Every service in `docker-compose.yml` MUST declare an explicit `profiles:` list (`multi-org`, `multi-org-dedicated`, `unique-org-dedicated`, or `standalone`). Never omit `profiles:` and never re-introduce legacy `all`.
+- Standard `unique-org` without dedicated Valkey is omitted because Nextcloud requires Valkey (`memcache.locking`) and engines never attach to `stratum_applications`.
+- "Only web is dual-homed": in `multi-org-dedicated` and `unique-org-dedicated`, ONLY `app` bridges `tenant_network` (or `stratum_applications` with alias `app-${APP_PROJECT:-nextcloud}`) and `app_internal` (`internal: true`). `cron`, `push`, `postgres`, and `valkey` live EXCLUSIVELY in `app_internal`.
+- Never attach any container to `stratum_dmz`, never combine `external: true` and `internal: true`, and never bind `0.0.0.0` or `::` ("Zero Public Ports"). Only `app-standalone` binds `127.0.0.1:${APP_LOCAL_PORT:-8080}:80`.
+- Never use `:latest` image tags (`nextcloud:31-apache`, `stratum-nextcloud:3.0.0`, `postgres:16-alpine`, `valkey/valkey:8.1-alpine`).
+- Valkey 8.1 (`user: "999:1000"`, `read_only: true`) must use `--aclfile /tmp/users.acl` (`0600`) and `REDISCLI_AUTH` healthcheck.
+- `Dockerfile` packages `previewgenerator` and `notify_push` + static Cloudflare CIDRs at build time (`CON-05`); `scripts/init-nextcloud.sh` must have zero mandatory runtime internet downloads (`FETCH_CLOUDFLARE_IPS=false`).
+- Enforce `cap_drop: [ALL]` and `no-new-privileges: true` across every service.
 
 # 2. Metadata & Licensing
-- Product: Stratum Sovereign Multi-Tenant Architecture (Tier 3 Workload).
-- License: Apache License, Version 2.0 (Apache-2.0) with AGPL-3.0 Safe Harbor.
-- Author: Sandra Gabriela Puerto Torres / Isora Cloud Group.
+- Product: Stratum Sovereign Multi-Tenant Architecture (Tier 3 Workload, v3.0.0).
+- License: Apache License, Version 2.0 (Apache-2.0) with AGPL-3.0 Safe Harbor (`THIRD-PARTY-NOTICES.md`).
+- Author: Sandra Gabriela Puerto Torres (SGPT) / Isora Cloud Group (with Google Antigravity AI & DeepSeek).

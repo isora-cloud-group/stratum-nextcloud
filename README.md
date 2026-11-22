@@ -1,299 +1,155 @@
 # Stratum-Nextcloud · Enterprise Workload Architecture
-*(PHP 8.3/8.4 · Nextcloud Enterprise Collaboration Suite)*
+*(Nextcloud 31 · Apache + PHP 8.3/8.4 · Valkey 8.1 ACL · Zero Runtime Egress)*
 
 > *"Isolation by design, not by discipline."*
 >
-> 📖 **[Step-by-Step Operations and Deployment Manual](docs/MANUAL_DE_USO.md)**
+> 📖 **[Step-by-Step Operations and Deployment Manual](docs/MANUAL_DE_USO.md)** · 📜 **[Third-Party Notices (AGPL-3.0 / BSD-3-Clause)](THIRD-PARTY-NOTICES.md)**
 
-[![Platform](https://img.shields.io/badge/Platform-Stratum%20Core%20v2.0-4f46e5?style=for-the-badge&logo=docker&logoColor=white)](https://github.com/isora-cloud-group/stratum-core)
+[![Platform](https://img.shields.io/badge/Platform-Stratum%20Core%20v3.0-4f46e5?style=for-the-badge&logo=docker&logoColor=white)](https://github.com/isora-cloud-group/stratum-core)
 [![Architect & copyright holder](https://img.shields.io/badge/Architect%20%26%20copyright%20holder-Sandra%20Gabriela%20Puerto%20Torres-f59e0b?style=for-the-badge)](https://www.linkedin.com/in/sandra-puerto/)
 [![Distributor](https://img.shields.io/badge/Distributor-Isora%20Cloud%20Group-0ea5e9?style=for-the-badge)](https://isora.com.co)
 [![Implementation](https://img.shields.io/badge/Implementation-Google%20Antigravity%20AI-6366f1?style=for-the-badge)](https://stratum.isora.com.co)
-[![Security](https://img.shields.io/badge/Security-Zero%20Host%20Ports%20%7C%20Cap--Drop-emerald?style=for-the-badge)](SECURITY.md)
+[![Initial Synthesis](https://img.shields.io/badge/v1%20Synthesis-DeepSeek-0ea5e9?style=for-the-badge)](https://stratum.isora.com.co)
+[![Security](https://img.shields.io/badge/Security-Zero%20Public%20Ports%20%7C%20Valkey%20ACL-emerald?style=for-the-badge)](SECURITY.md)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg?style=for-the-badge)](LICENSE)
 
 **Product Suite:** Stratum Sovereign Multi-Tenant Architecture  
 **Repository:** `stratum-nextcloud` *(nextcloud-stratum)*  
 **Component:** `consumer-workload`  
-**Pattern:** Stratum Sovereign Consumer (Tier 3)  
-**Revision:** 2.4.0  
-**Status:** Production (Unattended & Scalable)  
+**Pattern:** Stratum Consumer Workload (Tier 3)  
+**Revision:** `3.0.0`  
+**Status:** Production (4-Scenario Explicit Profiles · Zero Runtime Egress)
 
 ---
 
-## 1. Overview
+## 1. Overview & Honest 4-Scenario Support Matrix
 
-`stratum-nextcloud` provides an enterprise-ready, hardened deployment setup for **Nextcloud** designed to operate as a **pure Tier 3 consumer workload** within the **Stratum-Core Organization Island Architecture**.
+`stratum-nextcloud` packages a hardened **Nextcloud 31 (`nextcloud:31-apache`)** collaboration, WebDAV storage, background cron, and `notify_push` WebSocket stack for the **Stratum v3.0.0** architecture.
 
-It strictly enforces topological isolation and senior production invariants:
-* **Zero Host Ports:** No network ports are published to host physical interfaces (`0.0.0.0` or `127.0.0.1`) in production. Ingress arrives exclusively through the Organization Boundary Router (`stratum-org`).
-* **Isolated Workload Network:** Operates exclusively inside `stratum_${TENANT_ORG}_internal` (`external: true`). Zero direct network route to `stratum_dmz`.
-* **Split-Horizon Persistence:** Connects to PostgreSQL 16 via the Layer 4 persistence proxy (`stratum-database-nginx`) without exposing real database IP addresses.
-* **Dual Operational Modes:**
-  * **Production Mode:** Consumes shared persistence from `stratum-core` and sovereign memory cache from `stratum-org`.
-  * **Standalone Mode (`--profile standalone`):** Emulates persistence locally with dedicated PostgreSQL 16 and Redis 7 containers for developer testing and isolated staging environments (identical to the architecture pattern in `stratum-overleaf`).
-* **100% Unattended Lifespan:** Auto-recovers on reboots, repairs database schemas on startup, executes automatic database index additions, and enforces automatic file retention policies (`trashbin` and `versions`) to prevent disk saturation.
-* **High-Concurrency Scalability:**
-  * In-memory Redis locking (`memcache.locking`) eliminates database row-level deadlocks during concurrent file syncing.
-  * APCu local cache (`memcache.local`) accelerates PHP opcode performance.
-  * Apache MPM Prefork bounds prevent process explosion and OOM panics under heavy load.
-* **High-Performance WebSockets (`notify_push`):** Integrates the Rust daemon to push real-time file system events to desktop and mobile clients without HTTP polling.
-* **Decoupled Background Tasks:** Dedicated system cron daemon executing `/cron.sh` every 5 minutes with Nextcloud configured for native system cron (`background:cron`).
+All network isolation is enforced via **Linux kernel network namespaces (`internal: true`, `enable_icc: "false"`) and netfilter `DOCKER-USER` firewall chains** (not physical hardware separation). Every service in `docker-compose.yml` carries an explicit `profiles:` declaration (zero unprofiled services; legacy `all` profile removed).
+
+### Supported Scenarios (4 of 5 Stratum Scenarios)
+
+| Scenario (`--profile`) | Services Started | Exact Network Placement | Persistence & Cache | Port Publishing |
+| :--- | :--- | :--- | :--- | :--- |
+| **`multi-org`** | `app-multi-org`, `cron-multi-org`, `push-multi-org` | All 3 inside `tenant_network` (`stratum_${TENANT_ORG}_internal`, `internal: true`) | Shared core PostgreSQL 16 via `stratum-database-nginx:5432` + sovereign org **Valkey 8.1 ACL** (`valkey:6379`) | None (**Zero Public Ports**) |
+| **`multi-org-dedicated`** | `app-multi-org-dedicated`, `cron-multi-org-dedicated`, `push-multi-org-dedicated`, `postgres`, `valkey` | **Only `app`** is dual-homed (`tenant_network` + `app_internal`). `cron`, `push`, `postgres`, `valkey` live **exclusively** in `app_internal` (`internal: true`) | Private PostgreSQL 16 (`scram-sha-256`) + Private Valkey 8.1 ACL inside `app_internal` | None (**Zero Public Ports**) |
+| **`unique-org-dedicated`** | `app-unique-org-dedicated`, `cron-unique-org-dedicated`, `push-unique-org-dedicated`, `postgres`, `valkey` | **Only `app`** is dual-homed (`stratum_applications` with alias `app-${APP_PROJECT}` + `app_internal`). `cron`, `push`, `postgres`, `valkey` live **exclusively** in `app_internal` (`internal: true`) | Private PostgreSQL 16 (`scram-sha-256`) + Private Valkey 8.1 ACL inside `app_internal` | None (**Zero Public Ports**) |
+| **`standalone`** | `app-standalone`, `cron-standalone`, `push-standalone`, `postgres`, `valkey` | `app` bridges `standalone_local` (`enable_icc: "false"`) + `app_internal` (`internal: true`); `cron`, `push`, `postgres`, `valkey` live **exclusively** in `app_internal` | Private PostgreSQL 16 (`scram-sha-256`) + Private Valkey 8.1 ACL inside `app_internal` | `127.0.0.1:${APP_LOCAL_PORT:-8080}:80` (Loopback dev exception only) |
+| **`docker-compose.outbound.yml`** *(optional override, OFF by default)* | Modifies `app-multi-org`, `app-multi-org-dedicated`, `app-unique-org-dedicated` | Attaches **only the web container (`app-*`)** to `stratum_outbound` | Never attaches `cron`, `push`, `postgres`, or `valkey` to `stratum_outbound` | None |
+
+> **Why Standard `unique-org` (Without Dedicated Cache) Is Intentionally Omitted:**  
+> In `unique-org`, `stratum-core/gateway` provides `stratum_applications` (`internal: true`) and `stratum-apps-gatekeeper` (L7 HTTP + L4 PostgreSQL/MongoDB proxy), with **no** shared Valkey engine in `stratum_applications` — and persistence/cache engines (`valkey`, `postgres`) are strictly prohibited from attaching to `stratum_applications`. Because Nextcloud mandates an active Valkey server for distributed cache, transactional locking (`memcache.locking`), and `notify_push` Pub/Sub, single-organization deployments **must** use **`unique-org-dedicated`** so Valkey stays confined inside `app_internal` (`internal: true`).
 
 ---
 
-## 2. Architecture & Confinement Topology
+## 2. Topology & Security Invariants
 
-### 2.1. Mode A: Production Island Integration (Recommended)
+### 2.1. "Only Web Is Dual-Homed" & Internal `/push` Reverse Proxy
 
-In production, Nextcloud operates as a pure consumer workload. Ingress is terminated by the organization boundary router, database queries are proxied blindly across the DMZ, and caching utilizes the dedicated sovereign Redis:
+In `multi-org-dedicated`, `unique-org-dedicated`, and `standalone`, **only `app` connects two networks**. Neither `cron`, `push`, `postgres`, nor `valkey` ever touches `tenant_network`, `stratum_applications`, or `standalone_local`.
+
+To serve `notify_push` WebSockets (`/push/ws`) without exposing `push` to `stratum_applications`, `Dockerfile` enables Apache `mod_proxy`, `mod_proxy_http`, and `mod_proxy_wstunnel` with `/etc/apache2/conf-available/stratum-push-proxy.conf` (activated automatically when `ENABLE_INTERNAL_PUSH_PROXY=true`):
 
 ```mermaid
 flowchart TD
-    subgraph Host ["Host Server (Zero Host Ports - 0.0.0.0 Unbound)"]
-        subgraph DMZ_NET ["Perimeter Network: stratum_dmz"]
-            GW["stratum-core / gateway<br/>(Nginx Proxy Manager)"]
-            CORE_PROXY["stratum-core / database<br/>(L4 Stream Proxy :5432)"]
-        end
-
-        subgraph DB_NET ["Persistence Subnet: stratum_database_internal (internal: true)"]
-            POSTGRES["PostgreSQL 16 Engine"]
-        end
-
-        subgraph ORG_ISLAND ["Tenant Island: stratum_${TENANT_ORG}_internal (internal: true)"]
-            ORG_ROUTER["stratum-org-nginx<br/>(Boundary Router & L4 Proxy)"]
-            ORG_REDIS["stratum-org-redis<br/>(Dedicated Redis 7)"]
-            
-            subgraph NEXTCLOUD_STACK ["Workload: stratum-nextcloud (Tier 3)"]
-                NC_APP["stratum-app-${TENANT_ORG}-nextcloud<br/>(PHP / Apache / WebDAV)"]
-                NC_CRON["stratum-app-${TENANT_ORG}-nextcloud-cron<br/>(System Cron Runner)"]
-                NC_PUSH["stratum-app-${TENANT_ORG}-nextcloud-push<br/>(Rust notify_push WebSockets)"]
-            end
+    subgraph UniqueOrg ["unique-org-dedicated (Mono-Org Gatekeeper)"]
+        GK["stratum-apps-gatekeeper:8080<br/>(stratum_dmz -> stratum_applications)"]
+        APPS_NET(("stratum_applications<br/>internal: true"))
+        APP["app-unique-org-dedicated<br/>alias: app-nextcloud (:80)<br/>Apache mod_proxy /push -> push:7867"]
+        subgraph AppInternal ["app_internal (stratum_${APP_PROJECT}_internal, internal: true)"]
+            PUSH["push:7867 (UID 33, read_only, cap_drop ALL)"]
+            CRON["cron (/cron.sh, read_only, cap_drop ALL)"]
+            PG[("postgres:16-alpine<br/>scram-sha-256, read_only")]
+            VK[("valkey:8.1-alpine<br/>UID 999:1000, read_only, --aclfile")]
         end
     end
 
-    GW -->|"Ingress HTTP / WebSockets"| ORG_ROUTER
-    ORG_ROUTER -->|"Forward Web Traffic"| NC_APP
-    ORG_ROUTER -->|"Forward /push/ WebSockets"| NC_PUSH
-    NC_APP -->|"Cache, Sessions & In-Memory Locks"| ORG_REDIS
-    NC_PUSH -->|"Pub/Sub Event Bus"| ORG_REDIS
-    NC_CRON -.->|"Local Socket / IPC"| NC_APP
-    NC_APP -->|"Split-Horizon SQL :5432"| ORG_ROUTER
-    ORG_ROUTER -->|"Forward across DMZ"| CORE_PROXY
-    CORE_PROXY -->|"Commit Query"| POSTGRES
+    GK -->|"HTTP + WebSocket (/ and /push)"| APPS_NET --> APP
+    APP -->|"ProxyPass /push/ws & /push/"| PUSH
+    APP -->|"SQL :5432"| PG
+    APP -->|"RESP :6379 (phpredis)"| VK
+    PUSH -->|"RESP Pub/Sub :6379"| VK
+    CRON -.->|"Shared Volume (nextcloud_data)"| APP
 ```
 
-### 2.2. Mode B: Standalone Autonomous Deployment (`--profile standalone`)
+### 2.2. Eliminating Runtime Internet Egress (`CON-05`)
 
-For developer testing, CI pipelines, or local staging without `stratum-core` or `stratum-org`:
+Previous revisions downloaded `previewgenerator`, `notify_push`, and Cloudflare IP CIDRs at container boot — failing inside `internal: true` networks. In v3.0.0:
+* **Build-Time App Packaging:** `Dockerfile` downloads, verifies (`sha256sum`), and stages `previewgenerator` (`v5.9.0`) and `notify_push` (`v1.4.2`, multi-arch `x86_64`/`aarch64`/`armv7` binaries) into `/opt/stratum-apps/` and `/usr/src/nextcloud/custom_apps/` during `docker build` (with clean offline build fallback).
+* **Offline-First Init Hook:** `scripts/init-nextcloud.sh` runs **zero** `occ app:install` network calls (uses `occ app:enable` on pre-packaged apps) and loads Cloudflare Edge & WARP CIDRs from `/etc/stratum/cloudflare-ips-v4.txt` and `/etc/stratum/cloudflare-ips-v6.txt` unless `FETCH_CLOUDFLARE_IPS=true` is explicitly enabled alongside `docker-compose.outbound.yml`.
 
-```mermaid
-flowchart TD
-    subgraph Local_Host ["Local Workstation / Staging Host"]
-        subgraph STANDALONE_NET ["Isolated Network: stratum_${TENANT_ORG}_internal"]
-            STANDALONE_APP["stratum-app-${TENANT_ORG}-nextcloud<br/>(PHP / Apache / WebDAV)"]
-            STANDALONE_CRON["stratum-app-${TENANT_ORG}-nextcloud-cron<br/>(System Cron Runner)"]
-            STANDALONE_PUSH["stratum-app-${TENANT_ORG}-nextcloud-push<br/>(Rust notify_push WebSockets)"]
-            STANDALONE_DB["stratum-app-${TENANT_ORG}-nextcloud-postgres-standalone<br/>(PostgreSQL 16 Dedicated)"]
-            STANDALONE_REDIS["stratum-app-${TENANT_ORG}-nextcloud-redis-standalone<br/>(Redis 7 Dedicated)"]
-        end
-    end
+### 2.3. Valkey 8.1 ACL Migration & Nominative Compatibility (`ADR-0005`)
 
-    DEV_USER["Developer / QA Client"] -->|"Direct HTTP :8080 (Dev Ports)"| STANDALONE_APP
-    STANDALONE_APP -->|"Local SQL :5432"| STANDALONE_DB
-    STANDALONE_APP -->|"Cache & Locking :6379"| STANDALONE_REDIS
-    STANDALONE_PUSH -->|"Event Bus :6379"| STANDALONE_REDIS
-    STANDALONE_CRON -.->|"Executes /cron.sh"| STANDALONE_APP
+* **Valkey 8.1 (`valkey/valkey:8.1-alpine`, BSD-3-Clause)** replaces Redis 7 (resolving RSALv2/SSPLv1/AGPLv3 license conflicts).
+* Runs as unprivileged **`999:1000` (`valkey`)**, **`read_only: true`**, **`cap_drop: [ALL]`**, volatile `tmpfs` `/data`, and generates `/tmp/users.acl` (`0600`) disabling `-acl -config -module -debug -shutdown -save -bgsave -bgrewriteaof -replicaof -slaveof`.
+* Healthchecks authenticate via `REDISCLI_AUTH="$$VALKEY_PASSWORD" valkey-cli ping | grep -q PONG` (verified on Valkey `8.1.12`, avoiding password leaks in process arguments).
+* **Migration Drain Rule:** When migrating from Redis 7 to Valkey 8.1, drain/flush active locks and ephemeral queues before cutting over, as Stratum runs caches with `--save "" --appendonly no`.
+* **Nominative Compatibility Note:** Nextcloud PHP drivers (`phpredis` / `\OC\Memcache\Redis`) and environment keys (`REDIS_HOST`, `REDIS_URL`, `REDISCLI_AUTH`) are retained solely as nominative RESP2/RESP3 protocol identifiers connecting to Valkey 8.1.
+
+---
+
+## 3. Uniform Tier 3 Environment Contract (`.env.example`)
+
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `APP_PROJECT` | `nextcloud` | Produces alias `app-${APP_PROJECT}` in `unique-org-dedicated` & derives `app_internal` |
+| `TENANT_ORG` | `tenant` | Organization slug (required in `multi-org*`) |
+| `APP_PORT` / `APP_LOCAL_PORT` | `80` / `8080` | Internal Apache port / loopback host port (ONLY used in `--profile standalone`) |
+| `DB_CONNECTION` / `DB_HOST` / `DB_PORT` | `pgsql` / `stratum-database-nginx` / `5432` | Persistence contract (`dedicated*` & `standalone` target private `postgres` automatically) |
+| `DB_NAME` / `DB_USER` / `DB_PASSWORD` | `tenant_nextcloud` / `tenant_nextcloud` / *(required)* | Scoped DB role (never defaults to `stratum_admin`) |
+| `CACHE_HOST` / `CACHE_PORT` / `CACHE_PASSWORD` | `valkey` / `6379` / *(required)* | Uniform Valkey 8.1 RESP cache & lock contract |
+| `NEXTCLOUD_IMAGE` / `NEXTCLOUD_IMAGE_TAG` / `NEXTCLOUD_VERSION` | `stratum-nextcloud` / `3.0.0` / `31-apache` | Pinned Nextcloud image & tag (zero `:latest`) |
+| `POSTGRES_IMAGE` / `POSTGRES_VERSION` | `postgres` / `16-alpine` | Pinned PostgreSQL 16 image |
+| `STRATUM_CACHE_IMAGE` / `STRATUM_CACHE_VERSION` | `valkey/valkey` / `8.1-alpine` | Pinned Valkey 8.1 image (zero `:latest`) |
+| `FETCH_CLOUDFLARE_IPS` | `false` | Offline static Cloudflare CIDR files by default (`true` requires outbound access) |
+| `ENABLE_INTERNAL_PUSH_PROXY` | `false` (`true` in `dedicated`/`standalone`) | Toggles Apache `/push` reverse proxy to `push:7867` over `app_internal` |
+| `NC_COOKIE_SAMESITE` | `Lax` | Hardened default (`None` only if cross-origin iframe embedding is explicitly needed) |
+
+---
+
+## 4. Quick Start
+
+```bash
+cp .env.example .env
+# Edit DB_PASSWORD, CACHE_PASSWORD, NC_ADMIN_PASSWORD, NC_DOMAIN, TENANT_ORG / APP_PROJECT
+chmod 600 .env
+
+# Build the hardened Nextcloud 31 image (with pre-packaged apps)
+docker compose --env-file .env --profile multi-org build app-multi-org
+
+# 1. Multi-Org (shared core DB + org Valkey)
+docker compose --env-file .env --profile multi-org up -d
+
+# 2. Multi-Org Dedicated (private postgres + valkey inside app_internal)
+docker compose --env-file .env --profile multi-org-dedicated up -d
+
+# 3. Unique-Org Dedicated (mono-org gatekeeper + private app_internal)
+docker compose --env-file .env --profile unique-org-dedicated up -d
+
+# 4. Standalone Local Dev (bound strictly to 127.0.0.1:8080)
+docker compose --env-file .env --profile standalone up -d
+
+# Optional Outbound Override (ONLY when App Store / SMTP / Federation is justified):
+docker compose --env-file .env -f docker-compose.yml -f docker-compose.outbound.yml --profile unique-org-dedicated up -d
 ```
 
-### 2.3. Sequential Event & WebSocket Flow
-
-```mermaid
-sequenceDiagram
-    participant C as Desktop / Mobile Client
-    participant R as Boundary Router (stratum-org)
-    participant APP as Nextcloud Web Engine (app)
-    participant PUSH as Notify Push Daemon (push)
-    participant REDIS as Sovereign Redis (redis)
-    participant DB as PostgreSQL 16 (postgres)
-
-    C->>R: 1. File Upload / Modify (HTTP PUT/PROPFIND)
-    R->>APP: Forward to Nextcloud WebDAV
-    APP->>DB: Commit file metadata & version
-    DB-->>APP: Transaction committed
-    APP->>REDIS: Publish file_change event to channel
-    REDIS-->>PUSH: Broadcast event to notify_push
-    PUSH-->>R: Push WebSocket frame (:7867)
-    R-->>C: 2. Immediate WebSocket notification
-    Note over C: Client updates UI without polling
-```
+See [docs/MANUAL_DE_USO.md](docs/MANUAL_DE_USO.md) for route registration (`stratum route add --push-target` and `stratum route unique-org`), health checks, OCC maintenance, and named-volume backups.
 
 ---
 
-## 3. Workload Services Specification
+## 5. Shared Responsibility & Residual Risks
 
-| Service | Container Name | Role | Base Image | Wire Protocol / Port |
-|:---|:---|:---|:---|:---|
-| `app` | `stratum-app-${TENANT_ORG}-nextcloud` | Nextcloud application, WebDAV, files & office backend | Built from `Dockerfile` (`nextcloud:latest`) | HTTP :80 (Internal to `stratum_${TENANT_ORG}_internal`) |
-| `cron` | `stratum-app-${TENANT_ORG}-nextcloud-cron` | Asynchronous system task runner | Built from `Dockerfile` | Internal process (`/cron.sh`) |
-| `push` | `stratum-app-${TENANT_ORG}-nextcloud-push` | Real-time WebSockets event broker (`notify_push`) | Built from `Dockerfile` | TCP :7867 (Internal to `stratum_${TENANT_ORG}_internal`) |
-| `postgres` | `stratum-app-${TENANT_ORG}-nextcloud-postgres-standalone` | Standalone Relational Database *(Profile: `standalone`)* | `postgres:16-alpine` | TCP :5432 (Internal to `stratum_${TENANT_ORG}_internal`) |
-| `redis` | `stratum-app-${TENANT_ORG}-nextcloud-redis-standalone` | Standalone In-Memory Engine *(Profile: `standalone`)* | `redis:7-alpine` | TCP :6379 (Internal to `stratum_${TENANT_ORG}_internal`) |
+* **Shared Application Segments:** In standard `multi-org` (`stratum_${TENANT_ORG}_internal`), peer workloads inside the same organization share an L2/L3 bridge. Stratum enforces inter-organization isolation and `DOCKER-USER` egress rules; **the operator assumes residual risk within shared tenant segments** and should choose `multi-org-dedicated` or `unique-org-dedicated` when higher workload isolation is required.
+* **ISO 27001 / SOC 2 / GDPR Context:** `multi-org` / `multi-org-dedicated` support tenant-level network separation and atomic per-tenant deletion (`stratum org delete`); `unique-org-dedicated` isolates Nextcloud's database and Valkey inside `app_internal`, while external access separation across internal organization apps relies on database roles and Nextcloud RBAC.
+* **ImageMagick PDF Previews Disabled by Default:** `ENABLE_IMAGEMAGICK_PDF=false` keeps `rights="none"` on PDF coders and omits `ghostscript` to eliminate PDF/PS parser RCE exposure.
 
 ---
 
-## 4. Initialization Hook (`scripts/init-nextcloud.sh`)
+## 6. Authorship, Governance and License
 
-Nextcloud relies on an automated, idempotent initialization script executed via Docker entrypoint hooks:
-
-### 4.1. What the Script Does Step-by-Step
-1. **Active Core Poll & Autonomous Watchdog:** Checks `occ status` until `installed: true` is confirmed. If initial installation is delayed (such as cold database bootstrap or manual web wizard), spawns an autonomous non-blocking background watchdog daemon that guarantees 100% automated post-install hardening without blocking Apache startup.
-2. **Self-Healing on Every Boot:** Executes `occ maintenance:repair`, `occ db:add-missing-indices`, and column checks on startup, ensuring smooth container updates without manual intervention.
-3. **Idempotency Guard:** Verifies `/var/www/html/data/.stratum_initialized`. If the primary installation committed previously, redundant steps are skipped.
-4. **Reverse Proxy Trust Chain:**
-   * Configures `forwarded_for_headers` as `HTTP_X_FORWARDED_FOR`.
-   * Queries and injects **Cloudflare Edge IPv4 CIDRs** and the **Cloudflare WARP/Zero Trust range (`104.28.0.0/14`)** into `trusted_proxies`.
-   * Registers Docker internal subnets (`172.16.0.0/12`, `10.0.0.0/8`).
-   * Injects internal container aliases (`app`, `localhost`) into `trusted_domains` to allow `notify_push` self-tests without 400 Bad Request errors.
-5. **High-Concurrency Memory Caching & Locking:**
-   * Configures `memcache.locking => \OC\Memcache\Redis` to delegate transactional locks to Redis, eliminating SQL row locks on `oc_file_locks`.
-   * Configures `memcache.local => \OC\Memcache\APCu` for in-memory opcode execution.
-   * Configures `memcache.distributed => \OC\Memcache\Redis` for multi-worker distributed caching.
-6. **Unattended System Cron Scheduling:**
-   * Executes `occ background:cron` to enforce system cron execution via the dedicated `cron` container, deprecating inefficient web/AJAX cron.
-7. **Automated Storage Hygiene (Disk Exhaustion Defense):**
-   * Configures retention obligations for trashbin, file versions, and activity logs (`NC_TRASHBIN_RETENTION`, `NC_VERSIONS_RETENTION`, `NC_ACTIVITY_RETENTION`).
-8. **Security & Regional Parameterization:**
-   * Sets `cookie_samesite = None` for seamless reverse proxy session negotiation.
-   * Disables insecure web-based updates via `upgrade.disable-web = true`.
-   * Blocks SSRF requests to internal subnets via `allow_local_remote_servers = false`.
-   * Sets `default_phone_region` if `NC_PHONE_REGION` is defined.
-9. **App Accelerations:** Installs and tunes `previewgenerator` and `notify_push`, ensuring executable binary permissions on `/custom_apps/notify_push/bin`.
-
-### 4.2. Why Registering Cloudflare & Reverse Proxy IPs is Mandatory
-* **Prevents Global Brute-Force Lockout:** Nextcloud has native brute-force protection that throttles IP addresses with failed logins. In a proxied architecture, without `trusted_proxies`, Nextcloud sees all connections originating from the same Cloudflare Edge or Docker proxy IP. If one user fails their password repeatedly, **the entire organization gets locked out**.
-* **Blocks Header Spoofing:** Nextcloud strictly ignores `X-Forwarded-For` unless the upstream node is listed in `trusted_proxies`. This prevents external attackers from injecting forged IP headers.
-* **Audit Trail Compliance (SOC 2, ISO 27001, GDPR):** Ensures file access, modifications, and downloads log the genuine client IP address rather than datacenter proxy IPs.
-* **Seamless Corporate WARP Access:** Guarantees employees connecting through Cloudflare WARP (`104.28.0.0/14`) connect without handshake rejections or untrusted proxy warnings.
-
----
-
-## 5. Configuration & User Empowerment via `.env`
-
-Every feature and policy is controllable from the environment file. Users never need to modify shell scripts or compose descriptors:
-
-| Variable | Default Value | Description |
-|:---|:---|:---|
-| `TENANT_ORG` | `tenant` | Tenant organization identifier (determines network & container naming). |
-| `TZ` | `UTC` | International timezone (e.g., `UTC`, `America/New_York`, `Europe/London`, `Asia/Tokyo`). |
-| `NC_DOMAIN` | `cloud.example.com` | Public FQDN through which users access Nextcloud. |
-| `NEXTCLOUD_VERSION` | `latest` | Base image tag from official Docker Hub Nextcloud repository. |
-| `NC_ADMIN_USER` | `stratum_admin` | Initial superuser username for first boot. |
-| `NC_ADMIN_PASSWORD` | *(required)* | Initial superuser password (minimum 32 characters recommended). |
-| `POSTGRES_HOST` | `stratum-database-nginx` | Hostname of relational database (`stratum-database-nginx` in prod; `postgres` in standalone). |
-| `POSTGRES_DB` | `tenant_nextcloud` | PostgreSQL database name. |
-| `POSTGRES_USER` | `tenant_user` | PostgreSQL database user. |
-| `POSTGRES_PASSWORD` | *(required)* | PostgreSQL database password. |
-| `POSTGRES_SSLMODE` | `prefer` | SSL negotiation mode for database connections (`disable`, `prefer`, `require`). |
-| `REDIS_HOST` | `redis` | Redis in-memory cache host (`stratum-org-${TENANT_ORG}-redis` or `redis`). |
-| `REDIS_PASSWORD` | *(required)* | Redis authentication password. |
-| `REDIS_MAXMEMORY` | `256mb` | Maximum memory allocation for standalone Redis instance. |
-| `REDIS_MAXMEMORY_POLICY` | `volatile-lru` | Key eviction policy protecting active `memcache.locking` file locks. |
-| `PHP_MEMORY_LIMIT` | `1024M` | Memory limit for PHP worker execution. |
-| `PHP_UPLOAD_LIMIT` | `16G` | Maximum allowable file size for WebDAV uploads. |
-| `APACHE_MAX_REQUEST_WORKERS` | `20` | Max concurrent Apache prefork workers (`(MEM_LIMIT - 256M)/85M`). |
-| `NC_TMPFS_SIZE` | `1024m` | Size of volatile RAM disk for `/tmp` in `app` container. |
-| `NC_CRON_TMPFS_SIZE` | `512m` | Size of volatile RAM disk for `/tmp` in `cron` container. |
-| `NC_PHONE_REGION` | *(blank)* | Optional ISO 3166-1 alpha-2 code (e.g., `US`, `GB`, `DE`, `ES`, `MX`). |
-| `NC_MAINTENANCE_WINDOW` | `1` | Daily maintenance start hour (0-23 UTC). |
-| `NC_TRASHBIN_RETENTION` | `auto, 30` | Auto-pruning rules for deleted files. |
-| `NC_VERSIONS_RETENTION` | `auto, 30` | Auto-pruning rules for file revision history. |
-| `NC_ACTIVITY_RETENTION` | `14` | Days to retain activity audit logs before purging. |
-| `NC_ALLOW_LOCAL_REMOTE_SERVERS` | `false` | Allow/block SSRF requests to internal subnets (true for ONLYOFFICE/Collabora). |
-| `TRUST_CLOUDFLARE_IPS` | `true` | Automatically register Cloudflare Edge & WARP IPv4 CIDRs. |
-| `TRUST_DOCKER_SUBNETS` | `true` | Automatically register Docker bridge subnets in proxy chain. |
-| `ADDITIONAL_TRUSTED_PROXIES` | *(blank)* | Comma-separated list of custom proxy CIDRs to trust. |
-| `ENABLE_PREVIEW_GENERATOR` | `true` | Install and configure thumbnail pre-generation app. |
-| `ENABLE_NOTIFY_PUSH` | `true` | Install and configure high-performance WebSocket push engine. |
-| `ENABLE_MISSING_INDICES` | `true` | Execute database index optimization during initial bootstrap. |
-| `NC_HOST_PORT` | `8080` | Port bound to localhost strictly for local standalone development. |
-
----
-
-## 6. Quick Start
-
-### 6.1. Mode A: Production Deployment (Stratum Island Integration)
-
-1. **Provision Relational Database via Stratum-CLI:**
-   ```bash
-   stratum db create <TENANT_ORG> nextcloud -e postgres
-   ```
-
-2. **Configure Environment File:**
-   ```bash
-   cp .env.example .env
-   nano .env
-   ```
-   Adjust `TENANT_ORG`, `NC_DOMAIN`, `POSTGRES_PASSWORD`, and `REDIS_PASSWORD`.
-
-3. **Build and Launch Application:**
-   ```bash
-   docker compose build app
-   docker compose up -d
-   ```
-
-4. **Expose Route Through Organization Router:**
-   ```bash
-   stratum route add <TENANT_ORG> nextcloud -d cloud.example.com -t stratum-app-<TENANT_ORG>-nextcloud:80
-   ```
-
-### 6.2. Mode B: Standalone Staging / Local Autonomous Testing (`--profile standalone`)
-
-To run Nextcloud independently on a local workstation or staging server without `stratum-core` infrastructure:
-
-1. **Create Tenant Network (if not already existing):**
-   ```bash
-   docker network create stratum_tenant_internal
-   ```
-
-2. **Configure Variables:**
-   ```bash
-   cp .env.example .env
-   ```
-   *(Optional: uncomment `# ports: - "${NC_HOST_PORT:-8080}:80"` in `docker-compose.yml` for direct host access on localhost:8080).*
-
-3. **Launch with Standalone Profile:**
-   ```bash
-   docker compose --profile standalone up -d
-   ```
-
-4. **Verify Health:**
-   ```bash
-   docker compose ps
-   ```
-   Confirms that `app`, `cron`, `push`, `postgres`, and `redis` are running and healthy.
-
----
-
-## 7. Senior Hardening & Scalability Baseline
-
-* **Apache MPM Prefork Concurrency Bounds:** Strict worker bounds (`MaxRequestWorkers 20`, `MaxSpareServers 8`, `MaxConnectionsPerChild 10000`) parameterized by `APACHE_MAX_REQUEST_WORKERS`, preventing PHP concurrency from exceeding the container RAM quota (2 GB) under cgroups v2 and eliminating OOM-killer terminations.
-* **RemoteIP Real IP Alignment:** Active Apache `remoteip` module logging authentic client IPs across reverse proxies.
-* **ImageMagick PDF Security Hardening:** Strict security policy in `/etc/ImageMagick-6/policy.xml` enabling safe PDF thumbnail generation without arbitrary code execution vectors.
-* **WebDAV Stream Tuning:** Extended timeouts (`600s`) and disabled proxy buffering enabling stable gigabyte file transfers without disconnects.
-* **Volatile RAM Scratch Space:** Mounted `tmpfs` at `/tmp` (1024 MB in `app` and 512 MB in `cron`) with `nosuid,nodev,exec` for downloads, WebDAV chunk assembly, and thumbnail caching without SSD wear.
-* **Kernel Sandboxing:**
-  * `no-new-privileges: true` enforced on all service containers.
-  * All Linux capabilities dropped (`cap_drop: [ALL]`), granting only essential permissions (`CHOWN`, `DAC_OVERRIDE`, `SETGID`, `SETUID`, `NET_BIND_SERVICE`).
-  * `push` runs strictly under unprivileged `www-data` (UID 33:33).
-  * `shm_size: 256m` on `app` and `postgres` preventing shared memory bus panics under cgroups v2.
-
----
-
-## 8. Authorship, Governance and License
-
-* **Conceived & Designed:** **Sandra Gabriela Puerto Torres (SGPT)** ([LinkedIn](https://www.linkedin.com/in/sandra-puerto/) · [GitHub](https://github.com/sandra-puerto))
+* **Conceived, Designed & Copyrighted:** **Sandra Gabriela Puerto Torres (SGPT)** ([LinkedIn](https://www.linkedin.com/in/sandra-puerto/) · [GitHub](https://github.com/sandra-puerto))
 * **Commercial Distribution:** **Isora Cloud Group (ICG)** ([isora.com.co](https://isora.com.co))
-* **Implementation:** Agentic Engineering with **Google Antigravity AI**
-* **License:** Apache License, Version 2.0 (Apache-2.0).
-* **Safe Harbor:** Nextcloud Server is independently licensed under the GNU Affero General Public License v3.0 (AGPL-3.0) by Nextcloud GmbH.
+* **Implementation:** Agentic Engineering with **Google Antigravity AI** (v1 initial synthesis with **DeepSeek**)
+* **License:** Apache License, Version 2.0 ([LICENSE](LICENSE))
+* **Third-Party Legal Notice:** Nextcloud Server, `previewgenerator`, and `notify_push` are independently licensed under **AGPL-3.0**. Review [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) with legal counsel before commercial managed SaaS offerings.
