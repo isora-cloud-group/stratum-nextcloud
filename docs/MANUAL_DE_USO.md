@@ -3,209 +3,181 @@
 
 > **"Isolation by design, not by discipline."**
 >
-> *Stratum is a sovereign reference architecture and container engineering toolkit designed to operate multiple independent organizations on a single physical or virtual infrastructure, providing topological isolation across network namespaces and an unattended administrative control plane.*
+> *Stratum is a reference architecture and container engineering toolkit built to operate multiple organizations or single-organization applications on shared infrastructure with Linux network namespace isolation and an unattended control plane.*
 
-**Component:** Enterprise Collaboration & WebDAV Workload (Nextcloud Enterprise — Tier 3)  
-**Revision:** 2.4.0  
-**License:** Apache License, Version 2.0 (Apache-2.0)  
-**Copyright:** Sandra Gabriela Puerto Torres / Isora Cloud Group  
+**Component:** Enterprise Collaboration & WebDAV Workload (Nextcloud 31 — Tier 3)  
+**Revision:** `3.0.0`  
+**License:** Apache License, Version 2.0 (Apache-2.0) — see [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md) for AGPL-3.0 notices  
+**Copyright:** Sandra Gabriela Puerto Torres (SGPT) / Isora Cloud Group  
 **Contact & Support:** `contact@isora.com.co` | [https://stratum.isora.com.co](https://stratum.isora.com.co)
 
 ---
 
-## 📋 Table of Contents
-1. [Introduction and Architectural Role](#1-introduction-and-architectural-role)
-2. [Unattended Operations and Scalability Guarantees](#2-unattended-operations-and-scalability-guarantees)
-3. [Prerequisites and System Requirements](#3-prerequisites-and-system-requirements)
-4. [Step 1: Database Provisioning via Stratum-CLI](#4-step-1-database-provisioning-via-stratum-cli)
-5. [Step 2: Environment Configuration (.env)](#5-step-2-environment-configuration-env)
-6. [Step 3: Production Deployment (Island Integration)](#6-step-3-production-deployment-island-integration)
-7. [Step 4: Standalone Autonomous Testing (--profile standalone)](#7-step-4-standalone-autonomous-testing---profile-standalone)
-8. [Step 5: Route Publication in Organization Island (Nginx & WebSockets)](#8-step-5-route-publication-in-organization-island-nginx--websockets)
-9. [Step 6: Health Verification, Notify Push and First Access](#9-step-6-health-verification-notify-push-and-first-access)
-10. [Step 7: Recommended Settings for WebDAV and Desktop Clients](#10-step-7-recommended-settings-for-webdav-and-desktop-clients)
-11. [Operations, System Cron Tasks and Maintenance with OCC](#11-operations-system-cron-tasks-and-maintenance-with-occ)
-12. [Backup and Disaster Recovery](#12-backup-and-disaster-recovery)
-13. [Troubleshooting Guide](#13-troubleshooting-guide)
+## 1. Supported Scenarios & Architectural Role
+
+`stratum-nextcloud` implements **4 explicit Docker Compose profiles** (never run without `--profile` or `COMPOSE_PROFILES`, and never combine conflicting profiles):
+
+1. **`multi-org`:** Multi-tenant organization island. `app-multi-org`, `cron-multi-org`, and `push-multi-org` join `stratum_${TENANT_ORG}_internal`, consuming central PostgreSQL 16 via `stratum-database-nginx:5432` and the organization's Valkey 8.1 ACL (`valkey:6379`).
+2. **`multi-org-dedicated`:** Same organization ingress, except `cron`, `push`, private `postgres` (`scram-sha-256`), and private `valkey` 8.1 ACL are confined inside `app_internal` (`internal: true`). **Only `app`** is dual-homed (`tenant_network` + `app_internal`) and proxies `/push` internally to `push:7867`.
+3. **`unique-org-dedicated`:** Single-organization (`stratum-core/gateway --profile unique-org`) deployment. **Only `app`** connects to `stratum_applications` (alias `app-${APP_PROJECT:-nextcloud}`) and `app_internal` (`internal: true`); Apache proxies `/push` internally to `push:7867` so `push` never joins `stratum_applications`. *(Standard `unique-org` without dedicated Valkey is omitted because Nextcloud requires Valkey and engines never attach to `stratum_applications`.)*
+4. **`standalone`:** Local development/staging without `stratum-core` or `stratum-org`. `cron`, `push`, `postgres`, and `valkey` run exclusively in `app_internal` (`internal: true`), while `app-standalone` binds strictly to `127.0.0.1:${APP_LOCAL_PORT:-8080}:80`.
+
+*Optional Override:* `docker-compose.outbound.yml` (off by default) attaches **only `app-*`** to `stratum_outbound` when App Store downloads, external SMTP, or Federation are explicitly authorized.
 
 ---
 
-## 1. Introduction and Architectural Role
+## 2. Step 1: Provision Credentials & Database
 
-`stratum-nextcloud` operates as a **Tier 3 Consumer Workload** inside the Stratum architecture. It delegates Layer 7 ingress, TLS termination, and external boundary routing to `stratum-org`, connects to PostgreSQL 16 through the Split-Horizon proxy (`stratum-database-nginx:5432`), and offloads file locks, sessions, and WebSocket pub/sub messaging to dedicated sovereign Redis.
-
----
-
-## 2. Unattended Operations and Scalability Guarantees
-
-* **Zero Host Ports:** No public ports are bound to host network interfaces.
-* **Autonomous Initialization Watchdog:** An automated background daemon executes `occ maintenance:repair`, adds missing database indices, and applies performance tuning on first boot without blocking web traffic.
-* **Redis Locking & In-Memory Cache:** `memcache.locking` eliminates transactional SQL lock contention on `oc_file_locks` during concurrent file syncs.
-* **Rust WebSockets (`notify_push`):** Dispatches real-time file notifications to desktop and mobile apps without battery-draining HTTP polling loops.
-* **Decoupled Background Cron:** System cron runs in an isolated container every 5 minutes (`background:cron`), ensuring background cleanup tasks never degrade web worker response times.
-
----
-
-## 3. Prerequisites and System Requirements
-
-1. **Stratum-Core Active:** PostgreSQL cluster operational in the data tier.
-2. **Organization Island Network:** Private network `stratum_${TENANT_ORG}_internal` provisioned (`external: true`).
-3. **RAM Quota:** Minimum 2 GB of RAM allocated for the Nextcloud stack (`app`, `cron`, `push`).
-
----
-
-## 4. Step 1: Database Provisioning via Stratum-CLI
-
-Execute on the management node:
-
+### Scenario `multi-org` (Central Database via `stratum-cli`)
 ```bash
 stratum db create <TENANT_ORG> nextcloud -e postgres
 ```
+`stratum-cli` provisions least-privilege role `<TENANT_ORG>_nextcloud` with `scram-sha-256` and `REVOKE ALL FROM PUBLIC`.
 
-The CLI outputs the provisioned credentials:
-* Database: `<TENANT_ORG>_nextcloud`
-* User: `<TENANT_ORG>_user`
-* Password: `<generated_database_password>`
+### Scenarios `multi-org-dedicated`, `unique-org-dedicated`, `standalone`
+Generate strong passwords (`stratum secret -q`) for `DB_PASSWORD`, `CACHE_PASSWORD`, and `NC_ADMIN_PASSWORD`. The private `postgres` (`scram-sha-256`) and `valkey` (`8.1-alpine` ACL) containers inside `app_internal` initialize automatically on first boot.
 
 ---
 
-## 5. Step 2: Environment Configuration (.env)
-
-Create your environment file:
+## 3. Step 2: Configure `.env`
 
 ```bash
 cp .env.example .env
+chmod 600 .env
 nano .env
 ```
 
-Configure parameters:
-```ini
-TENANT_ORG=acme
-TZ=UTC
-NC_DOMAIN=cloud.example.com
-NC_ADMIN_USER=stratum_admin
-NC_ADMIN_PASSWORD=your_secure_admin_password
-POSTGRES_HOST=stratum-database-nginx
-POSTGRES_DB=acme_nextcloud
-POSTGRES_USER=acme_user
-POSTGRES_PASSWORD=your_database_password
-REDIS_HOST=redis
-REDIS_PASSWORD=your_sovereign_redis_password
+Key fields to verify:
+* `APP_PROJECT=nextcloud` (produces alias `app-nextcloud` in `unique-org-dedicated`)
+* `TENANT_ORG=acme` (required for `multi-org*`; sets `stratum_acme_internal`)
+* `NC_DOMAIN=cloud.example.com`
+* `DB_NAME=acme_nextcloud` / `DB_USER=acme_nextcloud` / `DB_PASSWORD=<strong-secret>`
+* `CACHE_HOST=valkey` / `CACHE_PASSWORD=<strong-secret>`
+* `FETCH_CLOUDFLARE_IPS=false` (offline static Cloudflare CIDRs bundled in image)
+
+*(Note: When migrating an existing `multi-org` deployment from Redis 7 to Valkey 8.1, drain/flush active queues and locks before swapping containers.)*
+
+---
+
+## 4. Step 3: Build & Launch by Scenario
+
+First build the hardened Nextcloud 31 image (pre-packages `previewgenerator` `5.9.0` & `notify_push` `1.4.2` at build time):
+
+```bash
+docker compose --env-file .env --profile multi-org build app-multi-org
+```
+
+Then start **exactly one** scenario profile:
+
+```bash
+# Option A: Multi-Org
+docker compose --env-file .env --profile multi-org up -d
+
+# Option B: Multi-Org Dedicated
+docker compose --env-file .env --profile multi-org-dedicated up -d
+
+# Option C: Unique-Org Dedicated
+docker compose --env-file .env --profile unique-org-dedicated up -d
+
+# Option D: Standalone Local Development (http://127.0.0.1:8080)
+docker compose --env-file .env --profile standalone up -d
+```
+
+Verify container health:
+```bash
+docker compose --env-file .env --profile <SCENARIO> ps
 ```
 
 ---
 
-## 6. Step 3: Production Deployment (Island Integration)
+## 5. Step 4: Route Publication
 
-Build the hardened image and launch services:
-
+### A. In `multi-org` (Direct Nginx Proxy to `app` and `push`)
 ```bash
-docker compose build app
-docker compose up -d
+stratum route add <TENANT_ORG> nextcloud \
+  -d cloud.example.com \
+  -t stratum-app-<TENANT_ORG>-nextcloud:80 \
+  --push-target stratum-app-<TENANT_ORG>-nextcloud-push:7867
 ```
 
-Verify service status:
+### B. In `multi-org-dedicated` (Apache Internal `/push` Proxy)
+Because `push` stays strictly inside `app_internal`, route all traffic (including `/push`) to the dual-homed web container:
 ```bash
-docker compose ps
+stratum route add <TENANT_ORG> nextcloud \
+  -d cloud.example.com \
+  -t stratum-app-<TENANT_ORG>-nextcloud-dedicated:80
 ```
+
+### C. In `unique-org-dedicated` (NPM + `stratum-apps-gatekeeper`)
+Generate and validate the NPM Advanced Configuration snippet with `stratum-cli`:
+```bash
+stratum route unique-org nextcloud --port 80 -d cloud.example.com --check
+```
+In NPM (`http://127.0.0.1:81`), create a Proxy Host pointing to `stratum-apps-gatekeeper:8080`, enable WebSockets Support, and paste the output snippet under **Advanced -> Custom Nginx Configuration**:
+```nginx
+proxy_set_header X-Stratum-Upstream "app-nextcloud";
+proxy_set_header X-Stratum-Port "80";
+```
+Apache inside `app-unique-org-dedicated` forwards `/push/ws` and `/push/` directly to `push:7867` inside `app_internal`.
 
 ---
 
-## 7. Step 4: Standalone Autonomous Testing (`--profile standalone`)
+## 6. Step 5: Verification & OCC Operations
 
-For local workstations or testing environments outside Stratum Core:
-
-```bash
-# 1. Create tenant network
-docker network create stratum_acme_internal
-
-# 2. Boot standalone stack (Nextcloud + local Postgres 16 + local Redis 7)
-docker compose --profile standalone up -d
-
-# 3. Check health status
-docker compose ps
-```
-
----
-
-## 8. Step 5: Route Publication in Organization Island (Nginx & WebSockets)
-
-Register the main WebDAV application route:
-```bash
-stratum route add <TENANT_ORG> nextcloud -d cloud.example.com -t stratum-app-<TENANT_ORG>-nextcloud:80
-```
-
-Register the WebSocket push route:
-```bash
-stratum route add <TENANT_ORG> nextcloud-push -d cloud.example.com/push -t stratum-app-<TENANT_ORG>-nextcloud-push:7867 --websocket
-```
-
----
-
-## 9. Step 6: Health Verification, Notify Push and First Access
-
-Verify that the application and WebSocket engine are operational:
+Replace `<PROFILE>` and `<APP_SERVICE>` with your active profile (e.g., `--profile unique-org-dedicated` and `app-unique-org-dedicated`, or `--profile standalone` and `app-standalone`):
 
 ```bash
-# Verify container health
-docker compose exec app curl -s http://127.0.0.1:80/status.php
+# Check Nextcloud status endpoint inside app
+docker compose --profile <PROFILE> exec <APP_SERVICE> curl -fsS http://127.0.0.1:80/status.php
+
+# Run occ status safely as www-data
+docker compose --profile <PROFILE> exec -u www-data <APP_SERVICE> php /var/www/html/occ status
 
 # Run notify_push self-test
-docker compose exec app occ notify_push:self-test
-```
+docker compose --profile <PROFILE> exec -u www-data <APP_SERVICE> php /var/www/html/occ notify_push:self-test
 
----
-
-## 10. Step 7: Recommended Settings for WebDAV and Desktop Clients
-
-For optimal sync performance:
-* **Chunk Size:** Set client chunk size to `100MB` for gigabyte file transfers.
-* **Concurrent Uploads:** Allow up to 3 parallel file sync streams in client settings.
-
----
-
-## 11. Operations, System Cron Tasks and Maintenance with OCC
-
-Run OCC commands safely without permission issues:
-
-```bash
-# Check installation status
-docker compose exec -u www-data app php occ status
-
-# Trigger manual background cron
-docker compose exec -u www-data app php /cron.sh
+# Trigger a manual Nextcloud background cron run (uses cron.php, NOT /cron.sh)
+docker compose --profile <PROFILE> exec -u www-data <APP_SERVICE> php /var/www/html/cron.php
 
 # Re-scan user files
-docker compose exec -u www-data app php occ files:scan --all
+docker compose --profile <PROFILE> exec -u www-data <APP_SERVICE> php /var/www/html/occ files:scan --all
 
-# Put Nextcloud into maintenance mode
-docker compose exec -u www-data app php occ maintenance:mode --on
-
-# Disable maintenance mode
-docker compose exec -u www-data app php occ maintenance:mode --off
+# Toggle maintenance mode
+docker compose --profile <PROFILE> exec -u www-data <APP_SERVICE> php /var/www/html/occ maintenance:mode --on
+docker compose --profile <PROFILE> exec -u www-data <APP_SERVICE> php /var/www/html/occ maintenance:mode --off
 ```
 
 ---
 
-## 12. Backup and Disaster Recovery
+## 7. Backup & Disaster Recovery
 
-### Database Dump
-```bash
-docker compose --profile standalone exec postgres pg_dump -U acme_user -d acme_nextcloud > nextcloud_db_backup.sql
-```
+### Relational Database Dump
+* **Dedicated / Standalone (`postgres` container):**
+  ```bash
+  docker compose --profile <PROFILE> exec postgres \
+    pg_dump -U "${DB_USER}" -d "${DB_NAME}" > nextcloud_db_backup.sql
+  ```
+* **Multi-Org (Central `stratum-core` database):**
+  ```bash
+  stratum backup <TENANT_ORG> nextcloud -e postgres
+  ```
 
-### Data and Config Backup
+### Nextcloud Named Volume (`nextcloud_data`) Backup
+Because `docker-compose.yml` stores application state in the named Docker volume `stratum-app-${TENANT_ORG}-${APP_PROJECT}-data`, back it up safely via an ephemeral read-only mount:
 ```bash
-tar -czvf nextcloud_data_backup.tar.gz ./volumes/data ./volumes/config
+docker run --rm \
+  -v "stratum-app-${TENANT_ORG}-${APP_PROJECT}-data:/source:ro" \
+  -v "$PWD:/backup" \
+  alpine:3.21 tar -czf "/backup/nextcloud_data_backup.tar.gz" -C /source .
 ```
 
 ---
 
-## 13. Troubleshooting Guide
+## 8. Troubleshooting Guide
 
-| Symptom | Probable Cause | Recommended Resolution |
-|:---|:---|:---|
-| **`Access through untrusted domain`** | `NC_DOMAIN` missing from `trusted_domains`. | Verify `NC_DOMAIN` in `.env` and restart stack. |
-| **`SQLSTATE[08006] Connection refused`** | Database proxy offline or unreachable. | Verify `stratum-core` is running or check `--profile standalone`. |
-| **`Redis connection failed: WRONGPASS`** | Redis credential desynchronization. | Check `REDIS_PASSWORD` in `.env` and restart stack. |
-| **`notify_push: self-test failed`** | Gateway not forwarding `/push` route to port 7867. | Verify WebSocket route registration in `stratum-org`. |
+| Symptom | Probable Cause | Resolution |
+| :--- | :--- | :--- |
+| **`Access through untrusted domain`** | `NC_DOMAIN` or alias missing from `trusted_domains`. | Verify `NC_DOMAIN` / `APP_PROJECT` in `.env` and re-run `init-nextcloud.sh` or `occ config:system:set trusted_domains`. |
+| **`notify_push: self-test failed`** | `ENABLE_INTERNAL_PUSH_PROXY` disabled in `dedicated`/`standalone`, or `/push` not routed in `multi-org`. | Confirm `ENABLE_INTERNAL_PUSH_PROXY=true` in `dedicated`/`standalone`, or pass `--push-target` to `stratum route add` in `multi-org`. |
+| **`WRONGPASS` / `NOAUTH` on Valkey** | `CACHE_PASSWORD` mismatch or stale `redis.config.php`. | Align `CACHE_PASSWORD` across `app`, `push`, and `valkey` (or `stratum-org`), then restart stack. |
+| **`stratum doctor` reports profile conflict** | `COMPOSE_PROFILES` or containers from incompatible scenarios running simultaneously. | Stop conflicting scenario (`docker compose --profile <old> down`) before starting the target profile. |

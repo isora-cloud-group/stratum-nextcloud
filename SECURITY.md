@@ -3,8 +3,8 @@
 **Repository:** `stratum-nextcloud`  
 **Security Operations:** security@isora.com.co  
 **General Contact:** contact@isora.com.co  
-**Revision:** 2.4.0  
-**Status:** Production (Unattended & Scalable)  
+**Revision:** `3.0.0`  
+**Status:** Production (Zero Public Ports · Zero Runtime Egress · Valkey 8.1 ACL)
 
 ---
 
@@ -14,9 +14,9 @@ Security updates are provided for the following active revisions:
 
 | Component | Supported Revision | Status |
 |---|---|---|
-| `stratum-nextcloud` | 2.4.x | :white_check_mark: Active / Supported |
-| Platform Baseline (Stratum-Core) | 2.x | :white_check_mark: Supported |
-| Legacy Bootstrap Monolith | < 2.0 | :x: Deprecated / Unsupported |
+| `stratum-nextcloud` | 3.0.x | Active / Supported |
+| Platform Baseline (`stratum-core` / `stratum-org`) | 3.0.x | Active / Supported |
+| Legacy Redis 7 / Unprofiled Stacks | < 3.0 | Deprecated / Unsupported |
 
 ---
 
@@ -24,29 +24,31 @@ Security updates are provided for the following active revisions:
 
 **Do not report security vulnerabilities through public GitHub issues, discussions, or any other public channel.**
 
-To report a vulnerability, send an email to:
-
-> **security@isora.com.co**
-
-Include the following information in the report:
-
-1. **Type of vulnerability:** Classification (e.g., privilege escalation, lateral network movement, authentication bypass, container breakout).
-2. **Affected component:** Specify `app`, `push`, `cron`, `scripts/init-nextcloud.sh`, or `docker-compose.yml`.
-3. **Affected revision:** The revision number declared in the component's header (e.g., 2.4.0).
-4. **Description:** A precise description of the issue and the conditions under which it manifests.
-5. **Reproduction steps:** A minimal, reproducible sequence of actions demonstrating the vulnerability.
-6. **Impact assessment:** An evaluation of the potential consequences if left unaddressed.
-7. **Suggested remediation:** Optional. Any proposed patch or mitigation.
+Send encrypted or private vulnerability reports to **security@isora.com.co** including:
+1. **Vulnerability class** (e.g., privilege escalation, lateral network movement, authentication bypass, SSRF, container breakout).
+2. **Affected service & scenario** (`app-*`, `cron-*`, `push-*`, `postgres`, `valkey`, `Dockerfile`, `scripts/init-nextcloud.sh`, `docker-compose.yml`).
+3. **Revision** (`3.0.0`) and reproduction steps.
+4. **Impact assessment** and suggested remediation (optional).
 
 ---
 
-## 3. Threat Model & Confinement (STRIDE Analysis)
+## 3. Threat Model & Confinement Controls
 
-| Threat | Stratum Architectural Countermeasure |
-|:---|:---|
-| **Spoofing** | Workloads authenticate with dedicated database credentials. Reverse proxies validate tenant Host headers. Dynamic registration of trusted proxies ensures genuine client IPs are logged without forgery. |
-| **Tampering** | Root filesystem is protected; volatile writes are confined to in-memory `tmpfs` mounts (`/tmp`). Privilege escalation is blocked via `no-new-privileges: true`. |
-| **Repudiation** | Client IPs are preserved across Cloudflare Tunnel and NPM via `forwarded_for_headers` and structured Nextcloud audit logging. |
-| **Information Disclosure** | **Zero Host Ports:** No container binds ports to `0.0.0.0`. Database engines run in isolated subnets with no public internet routes. |
-| **Denial of Service** | Cgroups v2 compute bounds (`mem_limit`, `cpus`, `pids_limit`) prevent resource starvation. In-memory LRU eviction in Redis prevents Out-Of-Memory kernel panics. |
-| **Elevation of Privilege** | All unneeded Linux capabilities are dropped (`cap_drop: [ALL]`). Access to `/var/run/docker.sock` is strictly prohibited. |
+Network boundaries are enforced through **Linux kernel network namespaces (`internal: true`, `enable_icc: "false"`) and `DOCKER-USER` firewall chains**, not physical hardware separation.
+
+| Threat Vector | Stratum v3.0.0 Architectural Countermeasure |
+| :--- | :--- |
+| **Public Port Exposure** | **Zero Public Ports (`ADR-0007`):** `0.0.0.0` and `::` bindings are strictly prohibited. Production profiles bind zero host ports; `standalone` binds exclusively `127.0.0.1:${APP_LOCAL_PORT:-8080}:80` using an isolated edge bridge alongside `app_internal` (`internal: true`). |
+| **Lateral Movement & Engine Exposure** | **Only Web Is Dual-Homed:** In `multi-org-dedicated`, `unique-org-dedicated`, and `standalone`, `cron`, `push`, `postgres`, and `valkey` reside exclusively in `app_internal` (`internal: true`). Apache proxies `/push` internally to `push:7867` so `push` never joins `stratum_applications`. |
+| **Runtime Supply-Chain / Egress Abuse** | **Zero Runtime Egress (`CON-05`):** `previewgenerator` (`v5.9.0`) and `notify_push` (`v1.4.2`) are downloaded, SHA256-verified, and packaged during `docker build`, and Cloudflare CIDRs load from static image files (`FETCH_CLOUDFLARE_IPS=false`). `docker-compose.outbound.yml` is off by default and attaches only `app-*`. |
+| **In-Memory Engine Abuse** | **Valkey 8.1 ACL (`ADR-0005`):** Runs as UID `999:1000`, `read_only: true`, `cap_drop: [ALL]`, `--aclfile /tmp/users.acl` (`0600`) disabling `ACL`, `CONFIG`, `MODULE`, `DEBUG`, `SHUTDOWN`, `SAVE`, `BGSAVE`, `BGREWRITEAOF`, `REPLICAOF`, `SLAVEOF`. |
+| **Privilege Escalation & Capability Abuse** | `no-new-privileges: true` on every container; `cap_drop: [ALL]` on `app`, `cron` (`SETGID`/`SETUID` only), `push` (`user: "33:33"`, `read_only: true`), `valkey` (zero `cap_add`), and `postgres` (`scram-sha-256`, `read_only: true`). |
+| **ImageMagick / Ghostscript RCE** | `ghostscript` is omitted and ImageMagick `PDF` coder remains `rights="none"` by default (`ENABLE_IMAGEMAGICK_PDF=false`). Build-time `-dev` headers (`libbz2-dev`, `libsmbclient-dev`) are purged after PECL compilation. |
+| **Proxy Header Spoofing & CSRF** | Apache `RemoteIPInternalProxy` and Nextcloud `trusted_proxies` default to scoped Docker pool `172.16.0.0/12` + `127.0.0.1/32` (not broad RFC 1918), `ADDITIONAL_TRUSTED_PROXIES` is CIDR-validated with globbing disabled, and `NC_COOKIE_SAMESITE` defaults to `Lax`. |
+| **SSRF & Secret Leaks** | `allow_local_remote_servers` defaults to `false`; `push` URL-encodes `CACHE_PASSWORD` in memory without exposing secrets in `argv` or `ps`; `.dockerignore` blocks `.env*` and docs from the build context. |
+
+---
+
+## 4. Shared Responsibility Disclaimer
+
+In shared-segment profiles (`multi-org` inside `stratum_${TENANT_ORG}_internal`), sibling workloads of the same organization share an internal bridge. Stratum enforces cross-organization boundaries, `DOCKER-USER` egress filtering, and base container hardening; the deploying operator retains responsibility for application-level authorization, third-party Nextcloud plugins, and choosing `*-dedicated` profiles for stricter engine separation.
