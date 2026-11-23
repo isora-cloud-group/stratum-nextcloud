@@ -1,16 +1,11 @@
-# .cursorrules — Stratum-Nextcloud Rules for AI and IDE
+# .cursorrules — Stratum-Nextcloud Pointer Rules
+# Full authoritative instructions live in `CLAUDE.md`. Keep both aligned.
 
-# 1. Architectural Guardrails (v3.0.0)
-- Every service in `docker-compose.yml` MUST declare an explicit `profiles:` list (`multi-org`, `multi-org-dedicated`, `unique-org-dedicated`, or `standalone`). Never omit `profiles:` and never re-introduce legacy `all`.
-- Standard `unique-org` without dedicated Valkey is omitted because Nextcloud requires Valkey (`memcache.locking`) and engines never attach to `stratum_applications`.
-- "Only web is dual-homed": in `multi-org-dedicated` and `unique-org-dedicated`, ONLY `app` bridges `tenant_network` (or `stratum_applications` with alias `app-${APP_PROJECT:-nextcloud}`) and `app_internal` (`internal: true`). `cron`, `push`, `postgres`, and `valkey` live EXCLUSIVELY in `app_internal`.
-- Never attach any container to `stratum_dmz`, never combine `external: true` and `internal: true`, and never bind `0.0.0.0` or `::` ("Zero Public Ports"). Only `app-standalone` binds `127.0.0.1:${APP_LOCAL_PORT:-8080}:80`.
-- Never use `:latest` image tags (`nextcloud:31-apache`, `stratum-nextcloud:3.0.0`, `postgres:16-alpine`, `valkey/valkey:8.1-alpine`).
-- Valkey 8.1 (`user: "999:1000"`, `read_only: true`) must use `--aclfile /tmp/users.acl` (`0600`) and `REDISCLI_AUTH` healthcheck.
-- `Dockerfile` packages `previewgenerator` and `notify_push` + static Cloudflare CIDRs at build time (`CON-05`); `scripts/init-nextcloud.sh` must have zero mandatory runtime internet downloads (`FETCH_CLOUDFLARE_IPS=false`).
-- Enforce `cap_drop: [ALL]` and `no-new-privileges: true` across every service.
+See `CLAUDE.md` for the complete Stratum Nextcloud architecture specification.
 
-# 2. Metadata & Licensing
-- Product: Stratum Sovereign Multi-Tenant Architecture (Tier 3 Workload, v3.0.0).
-- License: Apache License, Version 2.0 (Apache-2.0) with AGPL-3.0 Safe Harbor (`THIRD-PARTY-NOTICES.md`).
-- Author: Sandra Gabriela Puerto Torres (SGPT) / Isora Cloud Group (with Google Antigravity AI & DeepSeek).
+## Non-Negotiable Guardrails (`3.1.0`)
+- Support strictly **2 profiles**: `isolated` and `test` (plus `docker-compose.outbound.yml` on `app-isolated` only). `delegated` and all retired legacy profiles are forbidden.
+- Every service in `docker-compose*.yml` MUST declare `profiles:`. Only `app-isolated` joins `tenant_network` (using app-specific aliases, never bare `app` on `tenant_network`). Never attach any service to `stratum_dmz`.
+- Zero Public Ports: never bind `0.0.0.0` or `::`; only `app-test` binds `127.0.0.1:${APP_LOCAL_PORT:-8080}:${APP_PORT:-80}`.
+- Valkey 8.1 (`valkey/valkey:8.1-alpine`, `999:1000`, `read_only: true`, `--aclfile /tmp/users.acl`): `user default off`, `user healthcheck on >... -@all +ping` (exact left-to-right order), scoped app user via `REDIS_HOST_USER` + `REDIS_URL`.
+- Pin all image tags (no `:latest`), maintain 1:1 `.env.example` <-> Compose parity, never read/modify real `.env`, and retain Apache-2.0 copyright headers for Sandra Gabriela Puerto Torres (SGPT) / Isora Cloud Group.

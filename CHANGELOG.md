@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [3.1.0] - 2026-11-22
+
+### Changed
+- **Two-Mode Topology (`isolated` & `test` Only — No `delegated`):** Consolidated legacy `multi-org`, `multi-org-dedicated`, `unique-org-dedicated`, and `standalone` scenarios into explicit `isolated` (single-org via `stratum-org` + `tunnel/` or multi-org) and `test` (`127.0.0.1` loopback exception) Compose profiles. Retired `stratum_applications`, `standalone_local`, and `STRATUM_SCENARIO` / `STANDALONE_PROTOCOL` contracts in favor of `test_local`, `APP_TEST_NETWORK`, and `TEST_PROTOCOL`. `stratum-core/tests/validate_specs.py` rejects `delegated` on `stratum-nextcloud`.
+- **Valkey 8.1 Multi-User ACL Contract:** Upgraded `valkey` in `app_internal` to `user default off`, dedicated `user healthcheck on >$VALKEY_HEALTHCHECK_PASSWORD -@all +ping` (strict left-to-right rule order), and app user `${CACHE_USER}` (`-@dangerous -@admin -acl -config ... -keys`) consumed natively via `REDIS_HOST_USER` (`redis.config.php` / `/entrypoint.sh`) and `REDIS_URL="redis://user:pass@valkey:6379"` in `notify_push`.
+- **Trusted Proxy Ranges:** Added Stratum daemon pool (`10.200.0.0/16`) and `stratum_dmz` (`10.201.0.0/16`) alongside `172.16.0.0/12` and loopback in `Dockerfile` (`remoteip.conf`) and `scripts/init-nextcloud.sh` (`trusted_proxies`).
+- **CI, Docs & Governance (`3.1.0`):** Updated `.github/workflows/ci.yml` (`main` branch triggers, `isolated`/`test` invariants, live `--profile test` Valkey ACL smoke test), `.env.example` (1:1 parity), `docker-compose.outbound.yml` (`app-isolated` with explicit `profiles: [isolated]`), `.gitignore` (`AUDITORIA*.md`), `CLAUDE.md`, pointer `.cursorrules`, `README.md`, `SECURITY.md`, `CONTRIBUTING.md`, `THIRD-PARTY-NOTICES.md`, and `docs/MANUAL_DE_USO.md`.
+
 ## [3.0.0] - 2026-11-22
 
 ### Added
