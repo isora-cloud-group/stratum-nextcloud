@@ -14,7 +14,7 @@
 #                     - Database index tuning & cold-start repair
 #                     - Autonomous background watchdog for delayed initial boots
 #                     - Build-packaged previewgenerator & notify_push activation
-# Revision .......... 3.0.0
+# Revision .......... 3.1.0
 # Status ............ Production (Zero Runtime Egress Default)
 # ============================================================================
 
@@ -73,18 +73,9 @@ ensure_packaged_app_staged() {
 }
 
 # ----------------------------------------------------------------------------
-# 2. Self-Healing & Database Consistency (Runs on Every Boot)
+# 2. App Staging & Maintenance Repair (Runs Maintenance Only on Existing Installs)
 # ----------------------------------------------------------------------------
-apply_maintenance_and_repair() {
-    echo "[Stratum-Init] -> Running automated self-healing & database consistency checks..."
-    run_occ maintenance:repair --no-interaction || true
-    if [ "${ENABLE_MISSING_INDICES:-true}" = "true" ]; then
-        run_occ db:add-missing-indices --no-interaction || true
-        run_occ db:add-missing-columns --no-interaction || true
-        run_occ db:add-missing-primary-keys --no-interaction || true
-    fi
-
-    # Stage pre-packaged apps if upgrading an existing persistent volume
+stage_packaged_apps() {
     if [ "${ENABLE_PREVIEW_GENERATOR:-true}" = "true" ]; then
         ensure_packaged_app_staged "previewgenerator"
     fi
@@ -105,16 +96,23 @@ apply_maintenance_and_repair() {
     done
 }
 
+apply_maintenance_and_repair() {
+    echo "[Stratum-Init] -> Running automated self-healing & database consistency checks..."
+    run_occ maintenance:repair --no-interaction || true
+    if [ "${ENABLE_MISSING_INDICES:-true}" = "true" ]; then
+        run_occ db:add-missing-indices --no-interaction || true
+        run_occ db:add-missing-columns --no-interaction || true
+        run_occ db:add-missing-primary-keys --no-interaction || true
+    fi
+}
+
 # ----------------------------------------------------------------------------
-# 3. Primary Architecture Configuration (Runs on First Boot)
+# 3. Primary Architecture Configuration (Runs Atomically on First Boot)
 # ----------------------------------------------------------------------------
 apply_initial_configuration() {
-    echo "[Stratum-Init] -> Applying initial system architecture configuration (offline-first)..."
+    echo "[Stratum-Init] -> Applying initial system architecture configuration (offline-first, atomic import)..."
 
-    # Reverse Proxy Chain & Client Real IP Preservation
-    run_occ config:system:set forwarded_for_headers 0 --value='HTTP_X_FORWARDED_FOR'
-
-    local idx=0
+    local proxies_nl=""
 
     # A. Register Cloudflare Edge & WARP CIDRs (Offline Static List by Default)
     if [ "${TRUST_CLOUDFLARE_IPS:-true}" = "true" ]; then
@@ -139,8 +137,7 @@ apply_initial_configuration() {
         set -f
         for ip in $cf_ips_v4; do
             if is_valid_cidr_or_ip "$ip"; then
-                run_occ config:system:set trusted_proxies "$idx" --value="$ip"
-                idx=$((idx+1))
+                proxies_nl="${proxies_nl}${ip}"$'\n'
             fi
         done
 
@@ -153,23 +150,21 @@ apply_initial_configuration() {
 
         for ip in $cf_ips_v6; do
             if is_valid_cidr_or_ip "$ip"; then
-                run_occ config:system:set trusted_proxies "$idx" --value="$ip"
-                idx=$((idx+1))
+                proxies_nl="${proxies_nl}${ip}"$'\n'
             fi
         done
         set +f
 
         # Cloudflare Zero Trust / WARP egress subnet
-        run_occ config:system:set trusted_proxies "$idx" --value='104.28.0.0/14'
-        idx=$((idx+1))
+        proxies_nl="${proxies_nl}104.28.0.0/14"$'\n'
     fi
 
-    # B. Register scoped Docker internal bridge pool (172.16.0.0/12 + loopback)
+    # B. Register scoped Docker & Stratum internal bridge pools (daemon + DMZ + loopback)
     if [ "${TRUST_DOCKER_SUBNETS:-true}" = "true" ]; then
-        run_occ config:system:set trusted_proxies "$idx" --value='172.16.0.0/12'
-        idx=$((idx+1))
-        run_occ config:system:set trusted_proxies "$idx" --value='127.0.0.1/32'
-        idx=$((idx+1))
+        proxies_nl="${proxies_nl}172.16.0.0/12"$'\n'
+        proxies_nl="${proxies_nl}10.200.0.0/16"$'\n'
+        proxies_nl="${proxies_nl}10.201.0.0/16"$'\n'
+        proxies_nl="${proxies_nl}127.0.0.1/32"$'\n'
     fi
 
     # C. Register custom user-defined trusted proxy CIDRs (glob-safe & validated)
@@ -177,8 +172,7 @@ apply_initial_configuration() {
         set -f
         for custom_ip in ${ADDITIONAL_TRUSTED_PROXIES//,/ }; do
             if is_valid_cidr_or_ip "$custom_ip"; then
-                run_occ config:system:set trusted_proxies "$idx" --value="$custom_ip"
-                idx=$((idx+1))
+                proxies_nl="${proxies_nl}${custom_ip}"$'\n'
             else
                 echo "[Stratum-Init] Warning: Skipping invalid ADDITIONAL_TRUSTED_PROXIES entry '${custom_ip}'." >&2
             fi
@@ -186,73 +180,21 @@ apply_initial_configuration() {
         set +f
     fi
 
-    # D. Internal Container Aliases in trusted_domains (Prevents notify_push 400 Bad Request)
-    if [ -n "${NC_DOMAIN:-}" ]; then
-        run_occ config:system:set trusted_domains 0 --value="${NC_DOMAIN}"
-    fi
-    run_occ config:system:set trusted_domains 1 --value="app"
-    run_occ config:system:set trusted_domains 2 --value="app-${APP_PROJECT:-nextcloud}"
-    run_occ config:system:set trusted_domains 3 --value="localhost"
-    run_occ config:system:set trusted_domains 4 --value="127.0.0.1"
-
-    # High-Concurrency Caching & Transactional Locking (Valkey RESP + APCu)
-    # Note: `\OC\Memcache\Redis` is the nominative phpredis driver speaking RESP2/RESP3 to Valkey 8.1.
-    echo "[Stratum-Init] -> Configuring APCu local cache & Valkey distributed locking (phpredis)..."
-    run_occ config:system:set memcache.local --value='\OC\Memcache\APCu'
-    run_occ config:system:set memcache.distributed --value='\OC\Memcache\Redis'
-    run_occ config:system:set memcache.locking --value='\OC\Memcache\Redis'
-
-    # Unattended System Cron Scheduler
-    echo "[Stratum-Init] -> Enabling system background cron scheduler (background:cron)..."
-    run_occ background:cron
-
-    # Unattended Disk Hygiene & Auto-Pruning
-    echo "[Stratum-Init] -> Setting automated file lifecycle & storage retention policies..."
-    run_occ config:system:set trashbin_retention_obligation --value="${NC_TRASHBIN_RETENTION:-auto, 30}"
-    run_occ config:system:set versions_retention_obligation --value="${NC_VERSIONS_RETENTION:-auto, 30}"
-    run_occ config:system:set activity_expire_days --value="${NC_ACTIVITY_RETENTION:-14}" --type=integer
-    run_occ config:system:set filelocking.enabled --value=true --type=boolean
-    run_occ config:system:set enable_previews --value=true --type=boolean
-    run_occ config:system:set preview_max_x --value=2048 --type=integer
-    run_occ config:system:set preview_max_y --value=2048 --type=integer
-    run_occ config:system:set preview_max_filesize_image --value=50 --type=integer
-
-    # Security & Regional Hardening
-    echo "[Stratum-Init] -> Applying security hardening & regional parameters..."
-    run_occ config:system:set cookie_samesite --value="${NC_COOKIE_SAMESITE:-Lax}"
-    run_occ config:system:set maintenance_window_start --value="${NC_MAINTENANCE_WINDOW:-1}" --type=integer
-    run_occ config:system:set upgrade.disable-web --value="${NC_DISABLE_WEB_UPGRADE:-true}" --type=boolean
-    run_occ config:system:set check_for_working_wellknown_setup --value=false --type=boolean
-
-    # SSRF Protection: block outbound requests to internal subnets unless explicitly enabled
-    run_occ config:system:set allow_local_remote_servers --value="${NC_ALLOW_LOCAL_REMOTE_SERVERS:-false}" --type=boolean
-
-    if [ -n "${NC_PHONE_REGION:-}" ]; then
-        run_occ config:system:set default_phone_region --value="${NC_PHONE_REGION}"
-        echo "[Stratum-Init] Default phone region configured: ${NC_PHONE_REGION}"
-    fi
-
-    # Preview Generator Activation (Zero Runtime Download — Build-Packaged Only)
+    # D. Atomic configuration import (APCu/Valkey locking via redis.config.php, trusted proxies/domains, retention & apps)
+    local import_json="/tmp/stratum_config_import.json"
+    local has_preview="false" has_push="false"
     if [ "${ENABLE_PREVIEW_GENERATOR:-true}" = "true" ]; then
         ensure_packaged_app_staged "previewgenerator"
         if [ -d /var/www/html/custom_apps/previewgenerator ] || [ -d /var/www/html/apps/previewgenerator ]; then
-            echo "[Stratum-Init] -> Enabling pre-packaged previewgenerator extension..."
-            run_occ app:enable previewgenerator 2>/dev/null || true
-            run_occ config:app:set previewgenerator squareSizes --value="${PREVIEW_SQUARE_SIZES:-32 256}"
-            run_occ config:app:set previewgenerator widthSizes  --value="${PREVIEW_WIDTH_SIZES:-256 384}"
-            run_occ config:app:set previewgenerator heightSizes --value="${PREVIEW_HEIGHT_SIZES:-256}"
+            has_preview="true"
         else
             echo "[Stratum-Init] Notice: previewgenerator not packaged in image; skipping offline activation."
         fi
     fi
-
-    # WebSocket Push Activation (notify_push — Build-Packaged Only)
     if [ "${ENABLE_NOTIFY_PUSH:-true}" = "true" ]; then
         ensure_packaged_app_staged "notify_push"
         if [ -d /var/www/html/custom_apps/notify_push ] || [ -d /var/www/html/apps/notify_push ]; then
-            echo "[Stratum-Init] -> Enabling pre-packaged notify_push WebSocket daemon..."
-            run_occ app:enable notify_push 2>/dev/null || true
-
+            has_push="true"
             local arch push_bin
             arch="$(uname -m)"
             [ "$arch" = "arm64" ] && arch="aarch64"
@@ -261,19 +203,107 @@ apply_initial_configuration() {
                 chmod +x "$push_bin" 2>/dev/null || true
                 echo "[Stratum-Init] Verified executable permissions on $push_bin"
             fi
-
-            local base_url=""
-            if [ -n "${OVERWRITECLIURL:-}" ]; then
-                base_url="${OVERWRITECLIURL%/}/push"
-            elif [ -n "${NC_DOMAIN:-}" ]; then
-                base_url="https://${NC_DOMAIN}/push"
-            fi
-            if [ -n "$base_url" ]; then
-                run_occ config:app:set notify_push base_endpoint --value="$base_url"
-            fi
         else
             echo "[Stratum-Init] Notice: notify_push not packaged in image; skipping offline activation."
         fi
+    fi
+
+    STRATUM_TRUSTED_PROXIES="$proxies_nl" \
+    STRATUM_HAS_PREVIEW="$has_preview" \
+    STRATUM_HAS_PUSH="$has_push" \
+    php <<'PHP' > "$import_json"
+<?php
+        $envStr = static function (string $k, string $default = ""): string {
+            $v = getenv($k);
+            return ($v !== false && $v !== "") ? $v : $default;
+        };
+        $envBool = static function (string $k, string $default): bool {
+            $v = getenv($k);
+            return strtolower(($v !== false && $v !== "") ? $v : $default) === "true";
+        };
+        $envInt = static function (string $k, int $default): int {
+            $v = getenv($k);
+            return ($v !== false && $v !== "") ? (int)$v : $default;
+        };
+
+        $proxies = array_values(array_filter(array_map("trim", explode("\n", $envStr("STRATUM_TRUSTED_PROXIES")))));
+        $domains = [];
+        $ncDomain = $envStr("NC_DOMAIN");
+        if ($ncDomain !== "") {
+            $domains[] = $ncDomain;
+        }
+        foreach (["app", "nextcloud", "app-" . $envStr("APP_PROJECT", "nextcloud"), "localhost", "127.0.0.1"] as $alias) {
+            if (!in_array($alias, $domains, true)) {
+                $domains[] = $alias;
+            }
+        }
+
+        $system = [
+            "forwarded_for_headers" => ["HTTP_X_FORWARDED_FOR"],
+            "trusted_proxies" => $proxies,
+            "trusted_domains" => $domains,
+            "memcache.local" => "\\OC\\Memcache\\APCu",
+            "memcache.distributed" => "\\OC\\Memcache\\Redis",
+            "memcache.locking" => "\\OC\\Memcache\\Redis",
+            "trashbin_retention_obligation" => $envStr("NC_TRASHBIN_RETENTION", "auto, 30"),
+            "versions_retention_obligation" => $envStr("NC_VERSIONS_RETENTION", "auto, 30"),
+            "activity_expire_days" => $envInt("NC_ACTIVITY_RETENTION", 14),
+            "filelocking.enabled" => true,
+            "enable_previews" => true,
+            "preview_max_x" => 2048,
+            "preview_max_y" => 2048,
+            "preview_max_filesize_image" => 50,
+            "cookie_samesite" => $envStr("NC_COOKIE_SAMESITE", "Lax"),
+            "maintenance_window_start" => $envInt("NC_MAINTENANCE_WINDOW", 1),
+            "upgrade.disable-web" => $envBool("NC_DISABLE_WEB_UPGRADE", "true"),
+            "check_for_working_wellknown_setup" => false,
+            "allow_local_remote_servers" => $envBool("NC_ALLOW_LOCAL_REMOTE_SERVERS", "false"),
+        ];
+
+        $phoneRegion = $envStr("NC_PHONE_REGION");
+        if ($phoneRegion !== "") {
+            $system["default_phone_region"] = $phoneRegion;
+        }
+
+        $apps = [];
+        if ($envStr("STRATUM_HAS_PREVIEW") === "true") {
+            $apps["previewgenerator"] = [
+                "squareSizes" => $envStr("PREVIEW_SQUARE_SIZES", "32 256"),
+                "widthSizes" => $envStr("PREVIEW_WIDTH_SIZES", "256 384"),
+                "heightSizes" => $envStr("PREVIEW_HEIGHT_SIZES", "256"),
+            ];
+        }
+        if ($envStr("STRATUM_HAS_PUSH") === "true") {
+            $overwriteCli = $envStr("OVERWRITECLIURL");
+            if ($overwriteCli !== "") {
+                $apps["notify_push"] = ["base_endpoint" => rtrim($overwriteCli, "/") . "/push"];
+            } elseif ($ncDomain !== "") {
+                $apps["notify_push"] = ["base_endpoint" => "https://" . $ncDomain . "/push"];
+            }
+        }
+
+        $payload = ["system" => $system];
+        if (!empty($apps)) {
+            $payload["apps"] = $apps;
+        }
+        echo json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n";
+PHP
+    chmod 644 "$import_json"
+
+    echo "[Stratum-Init] -> Importing system, proxy trust, APCu/Valkey caching & lifecycle config..."
+    run_occ config:import "$import_json"
+    rm -f "$import_json"
+
+    # Unattended System Cron Scheduler & Build-Packaged Apps Activation
+    echo "[Stratum-Init] -> Enabling system background cron scheduler (background:cron)..."
+    run_occ background:cron
+    if [ "$has_preview" = "true" ]; then
+        echo "[Stratum-Init] -> Enabling pre-packaged previewgenerator extension..."
+        run_occ app:enable previewgenerator 2>/dev/null || true
+    fi
+    if [ "$has_push" = "true" ]; then
+        echo "[Stratum-Init] -> Enabling pre-packaged notify_push WebSocket daemon..."
+        run_occ app:enable notify_push 2>/dev/null || true
     fi
 
     # Flag Completion
@@ -291,9 +321,10 @@ execute_stratum_lifecycle() {
     touch "$LOCK_FILE"
     trap 'rm -f "$LOCK_FILE"' EXIT
 
-    apply_maintenance_and_repair
+    stage_packaged_apps
 
     if [ -f "$INIT_FLAG" ]; then
+        apply_maintenance_and_repair
         echo "[Stratum-Init] Primary configuration flag present. Maintenance check completed."
         rm -f "$LOCK_FILE"
         trap - EXIT

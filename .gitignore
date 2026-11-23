@@ -15,8 +15,11 @@
 data/
 volumes/
 postgres_data/
-redis_data/
+valkey_data/
 nextcloud_data/
+
+# Audits and local reports (disallowed in repository history)
+AUDITORIA*.md
 
 # Local maintenance backups (Manual snapshots on host)
 backups/

@@ -4,26 +4,22 @@
 # Isolation by design, not by discipline.
 # ============================================================================
 # OFF BY DEFAULT. Use ONLY when the operator explicitly justifies outbound
-# internet access for the Nextcloud web container (e.g., Nextcloud App Store,
-# external SMTP relay, or Federation).
+# internet access for the Nextcloud web container in `isolated` mode (e.g.,
+# Nextcloud App Store, external SMTP relay, or Federation).
 #
 # Security Invariant:
-#   - Attaches EXCLUSIVELY the web service (`app-*`) to `stratum_outbound`.
-#   - NEVER attaches `cron`, `push`, `postgres`, or `valkey` to `stratum_outbound`.
+#   - Attaches EXCLUSIVELY the production web service (`app-isolated`) to `stratum_outbound`.
+#   - NEVER attaches `cron`, `push`, `postgres`, `valkey`, or `test` mode.
 #   - `stratum_outbound` must exist beforehand (`stratum-core/scripts/init-core-networks.sh --with-outbound`).
 #
 # Usage:
-#   docker compose -f docker-compose.yml -f docker-compose.outbound.yml --profile multi-org up -d
+#   docker compose -f docker-compose.yml -f docker-compose.outbound.yml --profile isolated up -d
 # ============================================================================
 
 services:
-  app-multi-org:
-    networks:
-      stratum_outbound: {}
-  app-multi-org-dedicated:
-    networks:
-      stratum_outbound: {}
-  app-unique-org-dedicated:
+  app-isolated:
+    profiles:
+      - isolated
     networks:
       stratum_outbound: {}
 
