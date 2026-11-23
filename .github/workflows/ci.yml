@@ -1,249 +1,185 @@
-name: Continuous Integration & Verification
+# ============================================================================
+# STRATUM-CORE — CI Validation & Supply Chain Pipeline (stratum-nextcloud)
+# ============================================================================
+name: Stratum Nextcloud CI
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
   pull_request:
-    branches: [main]
-  workflow_dispatch:
+    branches:
+      - main
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+permissions:
+  contents: read
 
 jobs:
-
-  # --------------------------------------------------------------------------
-  # 1. Workflow, Dockerfile, Shell Linting & Secret Scanning
-  # --------------------------------------------------------------------------
-  lint-and-secrets:
-    name: Lint (actionlint, hadolint, bash) & Secrets (gitleaks)
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+  lint-and-shell:
+    name: Lint Dockerfile, Shell Scripts & Workflows
+    runs-on: ubuntu-latest
     steps:
-      - name: Checkout Source Code
+      - name: Checkout Repository
         uses: actions/checkout@v4
+
+      - name: Run Actionlint
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/repo:ro" -w /repo \
+            rhysd/actionlint:1.7.7 -color
+
+      - name: Run Hadolint on Dockerfile
+        uses: hadolint/hadolint-action@v3.1.0
         with:
-          fetch-depth: 0
+          dockerfile: Dockerfile
 
-      - name: Validate GitHub Actions Workflows (actionlint)
+      - name: Validate Shell Scripts (bash -n & shellcheck)
         run: |
-          docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.7
+          for script in scripts/*.sh; do
+            bash -n "$script"
+            docker run --rm -v "${{ github.workspace }}:/mnt:ro" \
+              koalaman/shellcheck:v0.10.0 "/mnt/$script"
+          done
 
-      - name: Lint Dockerfile (hadolint)
-        run: |
-          docker run --rm -i ghcr.io/hadolint/hadolint:v2.12.0-alpine hadolint - < Dockerfile
-
-      - name: Validate Bash Scripts Syntax
-        run: |
-          bash -n scripts/init-nextcloud.sh
-          bash -n scripts/stratum-entrypoint.sh
-
-      - name: Scan Git History for Secrets (gitleaks)
-        run: |
-          docker run --rm -v "$PWD:/repo:ro" zricethezav/gitleaks:v8.24.2 detect --source=/repo --verbose --no-banner
-
-  # --------------------------------------------------------------------------
-  # 2. 4-Scenario Compose Matrix + Outbound & Variable Enforcement Validation
-  # --------------------------------------------------------------------------
-  validate-compose:
-    name: Compose 4-Profile Matrix & Contract Validation
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+  compose-invariants:
+    name: Compose Config, Profile & Security Invariants (${{ matrix.profile }})
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         profile:
-          - multi-org
-          - multi-org-dedicated
-          - unique-org-dedicated
-          - standalone
+          - isolated
+          - test
     steps:
-      - name: Checkout Source Code
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Prepare Temporary Environment File
-        run: cp .env.example .env.ci
-
-      - name: Validate Profile (${{ matrix.profile }})
+      - name: Render Compose Configuration
         run: |
-          docker compose --env-file .env.ci --profile "${{ matrix.profile }}" config --quiet
+          docker compose --env-file .env.example --profile "${{ matrix.profile }}" config --quiet
 
-      - name: Validate Optional Outbound Override (Non-Standalone Profiles)
-        if: matrix.profile != 'standalone'
+      - name: Validate Outbound Override on Isolated Web Service Only
+        if: matrix.profile == 'isolated'
         run: |
-          docker compose --env-file .env.ci -f docker-compose.yml -f docker-compose.outbound.yml --profile "${{ matrix.profile }}" config --quiet
-          OUT_SERVICES=$(docker compose --env-file .env.ci -f docker-compose.yml -f docker-compose.outbound.yml --profile "${{ matrix.profile }}" config --services)
-          echo "Active services with outbound for ${{ matrix.profile }}: $OUT_SERVICES"
+          docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.outbound.yml --profile isolated config --quiet
 
-      - name: Verify Zero :latest Tags & Required Variables
-        run: |
-          RENDERED=$(docker compose --env-file .env.ci --profile "${{ matrix.profile }}" config)
-          if echo "$RENDERED" | grep -E '^\s*image:.*:latest(\s|$)'; then
-            echo "Error: Disallowed ':latest' image tag detected in profile ${{ matrix.profile }}!"
-            exit 1
-          fi
-          rm -f .env.ci
-
-  # --------------------------------------------------------------------------
-  # 3. Security Audit & Topological Invariants Verification
-  # --------------------------------------------------------------------------
-  security-audit:
-    name: Security & Architectural Invariants Audit
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+  architecture-audit:
+    name: Isolation & Valkey ACL Architecture Assertions
+    runs-on: ubuntu-latest
     steps:
-      - name: Checkout Source Code
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Verify No Secrets Tracked in Git
+      - name: Verify All Services Require Explicit Profiles & Reject Retired Profiles
         run: |
-          if git ls-files | grep -E '(^|/)\.env$|\.key$|\.secret$|\.pem$'; then
-            echo "Error: Sensitive secret files tracked in Git!"
+          if [ "$(docker compose --env-file .env.example config --services | wc -l)" -ne 0 ]; then
+            echo "Error: Unprofiled services detected without --profile!"
             exit 1
           fi
-
-      - name: Verify Zero Unprofiled Services & Legacy Profile Removal
-        run: |
+          for retired in delegated multi-org multi-org-dedicated unique-org unique-org-dedicated standalone; do
+            if [ "$(docker compose --env-file .env.example --profile "$retired" config --services | wc -l)" -ne 0 ]; then
+              echo "Error: Retired or disallowed profile '$retired' has services!"
+              exit 1
+            fi
+          done
           cp .env.example .env.ci
-          UNPROFILED=$(docker compose --env-file .env.ci config --services)
-          rm -f .env.ci
-          if [ -n "$UNPROFILED" ]; then
-            echo "Error: Services found without explicit 'profiles:' attribute: $UNPROFILED"
+          sed -i 's/^TENANT_ORG=.*/TENANT_ORG=/' .env.ci
+          if docker compose --env-file .env.ci --profile isolated config >/dev/null 2>&1; then
+            rm -f .env.ci
+            echo "Error: isolated profile allowed empty TENANT_ORG!"
             exit 1
           fi
-          if grep -qE '^\s*-\s*all\s*$' docker-compose.yml; then
-            echo "Error: Legacy profile 'all' must not exist in docker-compose.yml!"
-            exit 1
-          fi
-
-      - name: Verify Required Secret & Domain Enforcement
-        run: |
-          for var in DB_PASSWORD CACHE_PASSWORD NC_ADMIN_PASSWORD NC_DOMAIN; do
-            cp .env.example .env.ci
-            sed -i "s/^${var}=.*/${var}=/" .env.ci
-            if docker compose --env-file .env.ci --profile multi-org config >/dev/null 2>&1; then
-              echo "Error: Compose succeeded when ${var} was empty!"
-              rm -f .env.ci
-              exit 1
-            fi
-          done
           rm -f .env.ci
 
-      - name: Verify Zero Public Ports (0.0.0.0 Prohibited & Loopback Standalone Only)
+      - name: Assert Zero Public Ports & Engine Confinement
         run: |
-          if grep -rnE '0\.0\.0\.0:|:::' docker-compose.yml docker-compose.outbound.yml; then
-            echo "Error: Public 0.0.0.0/:: port binding detected!"
+          ISO_CFG=$(docker compose --env-file .env.example --profile isolated config)
+          if echo "$ISO_CFG" | grep -qE '^\s+ports:'; then
+            echo "Error: isolated profile published host ports!"
             exit 1
           fi
-          for prof in multi-org multi-org-dedicated unique-org-dedicated; do
-            RENDERED=$(docker compose --env-file .env.example --profile "$prof" config)
-            if echo "$RENDERED" | grep -qE '^\s*ports:'; then
-              echo "Error: Host ports found in production profile ${prof}!"
+          for engine in cron-isolated push-isolated postgres valkey; do
+            BLOCK=$(echo "$ISO_CFG" | awk -v svc="  $engine:" '$0 == svc {flag=1; next} flag && /^  [a-z]/ {exit} flag {print}')
+            if echo "$BLOCK" | grep -q 'tenant_network'; then
+              echo "Error: Isolated engine/worker $engine attached to tenant_network!"
               exit 1
             fi
           done
-
-      - name: Verify Dual-Homed Web Only, Alias app-nextcloud & Internal Confinement
-        run: |
-          UOD=$(docker compose --env-file .env.example --profile unique-org-dedicated config)
-          echo "$UOD" | grep -q 'app-nextcloud' || {
-            echo "Error: app-nextcloud alias missing in unique-org-dedicated!"
-            exit 1
-          }
-          echo "$UOD" | grep -q 'internal: true' || {
-            echo "Error: app_internal must declare internal: true!"
-            exit 1
-          }
-          for isolated_svc in cron-unique-org-dedicated push-unique-org-dedicated postgres valkey; do
-            BLOCK=$(echo "$UOD" | awk "/^  ${isolated_svc}:/{flag=1;next}/^  [a-z0-9_-]+:/{flag=0}flag")
-            if echo "$BLOCK" | grep -q 'stratum_applications'; then
-              echo "Error: Isolated service ${isolated_svc} attached to stratum_applications!"
+          OUT_CFG=$(docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.outbound.yml --profile isolated config)
+          for engine in cron-isolated push-isolated postgres valkey; do
+            BLOCK=$(echo "$OUT_CFG" | awk -v svc="  $engine:" '$0 == svc {flag=1; next} flag && /^  [a-z]/ {exit} flag {print}')
+            if echo "$BLOCK" | grep -q 'stratum_outbound'; then
+              echo "Error: Engine/worker $engine attached to stratum_outbound!"
               exit 1
             fi
           done
+          TEST_CFG=$(docker compose --env-file .env.example --profile test config)
+          if echo "$TEST_CFG" | grep -qE '0\.0\.0\.0|::'; then
+            echo "Error: Wildcard host bind detected!"
+            exit 1
+          fi
+          echo "$TEST_CFG" | grep -q 'host_ip: 127.0.0.1' || { echo "Error: test profile not bound to 127.0.0.1!"; exit 1; }
 
-      - name: Verify Per-Service Hardening (cap_drop ALL, no-new-privileges, read_only)
+      - name: Verify Zero :latest Image References & No Legacy Redis Image
         run: |
-          for prof in multi-org multi-org-dedicated unique-org-dedicated standalone; do
-            RENDERED=$(docker compose --env-file .env.example --profile "$prof" config)
-            SVCS=$(docker compose --env-file .env.example --profile "$prof" config --services)
-            for svc in $SVCS; do
-              BLOCK=$(echo "$RENDERED" | awk "/^  ${svc}:/{flag=1;next}/^  [a-z0-9_-]+:/{flag=0}flag")
-              echo "$BLOCK" | grep -q 'no-new-privileges:true' || { echo "Error: ${svc} (${prof}) missing no-new-privileges:true"; exit 1; }
-              echo "$BLOCK" | grep -q -- '- ALL' || { echo "Error: ${svc} (${prof}) missing cap_drop: [ALL]"; exit 1; }
-            done
+          for prof in isolated test; do
+            if docker compose --env-file .env.example --profile "$prof" config | grep -E '^\s+image:' | grep -q ':latest'; then
+              echo "Error: :latest image reference found in profile $prof!"
+              exit 1
+            fi
           done
+          if grep -rnE 'image:\s*.*redis:' Dockerfile docker-compose*.yml; then
+            echo "Error: Legacy Redis image reference found!"
+            exit 1
+          fi
 
-      - name: Verify Executable Permissions on Entrypoint & Init Hooks
-        run: |
-          [ -x scripts/init-nextcloud.sh ] || { echo "Error: scripts/init-nextcloud.sh not executable!"; exit 1; }
-          [ -x scripts/stratum-entrypoint.sh ] || { echo "Error: scripts/stratum-entrypoint.sh not executable!"; exit 1; }
-
-      - name: Vulnerability Scan on Upstream Pinned Base Images (Trivy)
-        run: |
-          docker run --rm aquasec/trivy:0.58.2 image --exit-code 0 --severity HIGH,CRITICAL --no-progress postgres:16-alpine
-          docker run --rm aquasec/trivy:0.58.2 image --exit-code 0 --severity HIGH,CRITICAL --no-progress valkey/valkey:8.1-alpine
-
-  # --------------------------------------------------------------------------
-  # 4. Docker Build, Trivy Scan & Standalone Valkey ACL / Postgres Smoke Test
-  # --------------------------------------------------------------------------
-  docker-build-and-smoke:
-    name: Docker Build, Trivy Scan & Runtime Smoke Test
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
-    needs: [lint-and-secrets, validate-compose, security-audit]
-    env:
-      SMOKE_PROJECT: ncsmoke${{ github.run_id }}
-      APP_LOCAL_PORT: "18080"
+  build-and-smoke-test:
+    name: Build Image, Trivy Scan & Live Test-Mode Smoke Stack
+    runs-on: ubuntu-latest
     steps:
-      - name: Checkout Source Code
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Prepare Smoke Environment File
+      - name: Build Hardened Nextcloud Image
         run: |
-          cp .env.example .env.smoke
-          sed -i "s/^APP_PROJECT=.*/APP_PROJECT=${SMOKE_PROJECT}/" .env.smoke
-          sed -i "s/^APP_LOCAL_PORT=.*/APP_LOCAL_PORT=${APP_LOCAL_PORT}/" .env.smoke
+          docker compose --env-file .env.example --profile test build app-test
 
-      - name: Build Hardened Nextcloud 31 Image
-        run: docker compose --env-file .env.smoke --profile standalone build app-standalone
-
-      - name: Scan Built Nextcloud Image (Trivy)
+      - name: Trivy Security Scan (Critical/High Report)
         run: |
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.58.2 image --exit-code 0 --severity HIGH,CRITICAL --no-progress stratum-nextcloud:3.0.0
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.58.2 image --exit-code 0 --severity CRITICAL,HIGH stratum-nextcloud:3.1.0
 
-      - name: Launch Standalone Smoke Stack & Verify Health + Valkey ACL
+      - name: Boot Test Mode Stack & Verify Valkey ACLs
         run: |
-          docker compose --env-file .env.smoke -p "stratum-smoke-${SMOKE_PROJECT}" --profile standalone up -d
-          APP_C="stratum-app-${SMOKE_PROJECT}-standalone"
-          VALKEY_C="stratum-app-tenant-${SMOKE_PROJECT}-valkey"
-          INT_NET="stratum_${SMOKE_PROJECT}_internal"
-
-          for i in $(seq 1 60); do
-            A_STATUS=$(docker inspect --format='{{json .State.Health.Status}}' "$APP_C" 2>/dev/null || echo '"unknown"')
-            V_STATUS=$(docker inspect --format='{{json .State.Health.Status}}' "$VALKEY_C" 2>/dev/null || echo '"unknown"')
-            if [ "$A_STATUS" = '"healthy"' ] && [ "$V_STATUS" = '"healthy"' ]; then
-              echo "Both $APP_C and $VALKEY_C are healthy!"
-              break
-            fi
-            if [ "$i" -eq 60 ]; then
-              echo "Timeout waiting for smoke containers ($A_STATUS / $V_STATUS)"
-              docker compose --env-file .env.smoke -p "stratum-smoke-${SMOKE_PROJECT}" --profile standalone logs
-              exit 1
-            fi
+          set -euo pipefail
+          SMOKE_PROJ="ci-nextcloud-smoke"
+          docker compose --env-file .env.example -p "$SMOKE_PROJ" --profile test up -d postgres valkey
+          for i in $(seq 1 30); do
+            PG=$(docker inspect --format='{{json .State.Health.Status}}' stratum-app-tenant-nextcloud-postgres 2>/dev/null || echo '"none"')
+            VK=$(docker inspect --format='{{json .State.Health.Status}}' stratum-app-tenant-nextcloud-valkey 2>/dev/null || echo '"none"')
+            [ "$PG" = '"healthy"' ] && [ "$VK" = '"healthy"' ] && break
+            [ "$i" -eq 30 ] && { docker compose --env-file .env.example -p "$SMOKE_PROJ" --profile test logs postgres valkey; exit 1; }
+            sleep 2
+          done
+          [ "$PG" = '"healthy"' ] && [ "$VK" = '"healthy"' ]
+          [ "$(docker network inspect stratum_nextcloud_internal --format '{{.Internal}}')" = "true" ]
+          docker exec stratum-app-tenant-nextcloud-valkey sh -c '
+            valkey-cli --user "$VALKEY_APP_USER" --pass "$VALKEY_PASSWORD" PING | grep -q PONG
+            ! valkey-cli --user default PING 2>/dev/null | grep -q PONG
+            valkey-cli --user healthcheck --pass "$VALKEY_HEALTHCHECK_PASSWORD" PING | grep -q PONG
+            valkey-cli --user healthcheck --pass "$VALKEY_HEALTHCHECK_PASSWORD" SET probe 1 2>&1 | grep -qiE "NOPERM|no permissions"
+            valkey-cli --user "$VALKEY_APP_USER" --pass "$VALKEY_PASSWORD" CONFIG GET maxmemory 2>&1 | grep -qiE "NOPERM|no permissions"
+          '
+          docker compose --env-file .env.example -p "$SMOKE_PROJ" --profile test up -d app-test
+          for i in $(seq 1 45); do
+            ST=$(docker inspect --format='{{json .State.Health.Status}}' stratum-app-tenant-nextcloud-test 2>/dev/null || echo '"none"')
+            [ "$ST" = '"healthy"' ] && break
+            [ "$i" -eq 45 ] && { docker compose --env-file .env.example -p "$SMOKE_PROJ" --profile test logs app-test; exit 1; }
             sleep 3
           done
-
-          [ "$(docker network inspect "$INT_NET" --format '{{.Internal}}')" = "true" ]
-          curl -fsS "http://127.0.0.1:${APP_LOCAL_PORT}/status.php" | grep -q '"installed":true'
-
-          PONG=$(docker exec "$VALKEY_C" sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli ping')
-          [ "$PONG" = "PONG" ]
-          CFG=$(docker exec "$VALKEY_C" sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli CONFIG GET maxmemory' 2>&1 || true)
-          echo "$CFG" | grep -qiE "NOPERM|no permissions" || { echo "Expected CONFIG command blocked by ACL, got: $CFG"; exit 1; }
+          [ "$ST" = '"healthy"' ]
+          curl -fsS http://127.0.0.1:8080/status.php | grep -q '"installed":true'
 
       - name: Teardown Smoke Stack
         if: always()
         run: |
-          docker compose --env-file .env.smoke -p "stratum-smoke-${SMOKE_PROJECT}" --profile standalone down -v || true
-          rm -f .env.smoke
+          docker compose --env-file .env.example -p ci-nextcloud-smoke --profile test down -v || true

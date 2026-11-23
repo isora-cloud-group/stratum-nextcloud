@@ -11,7 +11,7 @@
 #                     RESP compatibility), Apache RemoteIP & internal /push
 #                     WebSocket proxy, MPM Prefork bounds, and -dev purge.
 # Artifact .......... Dockerfile
-# Revision .......... 3.0.0
+# Revision .......... 3.1.0
 # Status ............ Production (Zero Runtime Egress)
 # ============================================================================
 
@@ -81,6 +81,8 @@ RUN set -eux; \
     { \
         echo 'RemoteIPHeader X-Forwarded-For'; \
         echo 'RemoteIPInternalProxy 172.16.0.0/12'; \
+        echo 'RemoteIPInternalProxy 10.200.0.0/16'; \
+        echo 'RemoteIPInternalProxy 10.201.0.0/16'; \
         echo 'RemoteIPInternalProxy 127.0.0.1'; \
         echo 'RemoteIPInternalProxy ::1'; \
     } > /etc/apache2/conf-available/remoteip.conf; \
@@ -103,7 +105,7 @@ RUN set -eux; \
         echo '</IfModule>'; \
     } > /etc/apache2/conf-available/stratum-mpm.conf; \
     { \
-        echo '# Internal reverse proxy for dedicated & standalone profiles where push lives only in app_internal'; \
+        echo '# Internal reverse proxy for isolated & test profiles where push lives in app_internal'; \
         echo 'ProxyPreserveHost On'; \
         echo 'ProxyPass /push/ws ws://push:7867/ws retry=0'; \
         echo 'ProxyPass /push/ http://push:7867/ retry=0'; \

@@ -5,32 +5,29 @@
 # ============================================================================
 #
 # Component ......... nextcloud
-# Function .......... Sovereign multi-tenant / mono-org collaboration, WebDAV
-#                     storage, background cron, and notify_push WebSockets.
+# Function .......... Sovereign collaboration, WebDAV storage, background cron,
+#                     and notify_push WebSockets across strict isolated & test modes.
 # Artifact .......... docker-compose.yml
-# Revision .......... 3.0.0
-# Status ............ Production (Explicit Scenarios — Zero Unprofiled Services)
+# Revision .......... 3.1.0
+# Status ............ Production (Explicit Modes — Zero Unprofiled Services)
 #
 # ----------------------------------------------------------------------------
-# SUPPORTED SCENARIOS (EXPLICIT PROFILES)
+# SUPPORTED DEPLOYMENT MODES (EXPLICIT PROFILES — NO DELEGATED MODE)
 # ----------------------------------------------------------------------------
-#   1. multi-org             : App/cron/push on `tenant_network`, consuming central
-#                              PostgreSQL via `stratum-database-nginx` and org
-#                              Valkey 8.1 ACL at `valkey`.
-#   2. multi-org-dedicated   : Only `app` is dual-homed (`tenant_network` +
-#                              `app_internal`); `cron`, `push`, private
-#                              `postgres` (scram-sha-256), and `valkey` 8.1 ACL
-#                              live exclusively in `app_internal` (internal:true).
-#   3. unique-org-dedicated  : Only `app` is dual-homed (`stratum_applications`
-#                              with alias `app-${APP_PROJECT}` + `app_internal`);
-#                              `cron`, `push`, `postgres`, `valkey` confined to
-#                              `app_internal`. (Standard `unique-org` omitted:
-#                              Nextcloud requires Valkey and engines never join
-#                              `stratum_applications`.)
-#   4. standalone            : Self-contained local dev/staging; `cron`, `push`,
-#                              `postgres`, and `valkey` run in `app_internal`
-#                              (internal:true), and `app-standalone` binds strictly
-#                              to `127.0.0.1:${APP_LOCAL_PORT:-8080}:80`.
+#   Nextcloud requires stateful POSIX file locking + WebSocket pub/sub across
+#   `app`, `cron`, and `notify_push`, plus dedicated PostgreSQL and Valkey 8.1
+#   engines inside `app_internal`. Per architectural policy, `delegated` mode
+#   is intentionally omitted.
+#
+#   1. isolated : Only `app-isolated` is dual-homed (`tenant_network` +
+#                 `app_internal`); `cron-isolated`, `push-isolated`, private
+#                 `postgres` (scram-sha-256), and `valkey` 8.1 ACL live
+#                 exclusively inside `app_internal` (internal:true).
+#   2. test     : Self-contained local dev/CI; `cron-test`, `push-test`,
+#                 `postgres`, and `valkey` run in `app_internal` (internal:true),
+#                 and `app-test` binds strictly to
+#                 `127.0.0.1:${APP_LOCAL_PORT:-8080}:80` (Zero Public Ports
+#                 loopback exception).
 # ============================================================================
 
 x-defaults: &defaults
@@ -51,23 +48,27 @@ x-common-labels: &common-labels
   com.stratum-core.component: "consumer-workload"
   com.stratum-core.project: "${APP_PROJECT:-nextcloud}"
   com.stratum-core.organization: "${TENANT_ORG:-tenant}"
-  com.stratum-core.revision: "3.0.0"
+  com.stratum-core.revision: "3.1.0"
   com.stratum-core.slogan: "Isolation by design, not by discipline."
+  stratum.org: "${TENANT_ORG:-tenant}"
 
 x-app-env-common: &app-env-common
   TZ: "${TZ:-UTC}"
   APP_PROJECT: "${APP_PROJECT:-nextcloud}"
   NC_DOMAIN: "${NC_DOMAIN:?NC_DOMAIN is required}"
 
-  # Uniform Persistence Contract mapped to Nextcloud PostgreSQL variables
+  # Uniform Persistence Contract mapped to private PostgreSQL inside app_internal
+  POSTGRES_HOST: "postgres"
   POSTGRES_PORT: "${DB_PORT:-5432}"
   POSTGRES_DB: "${DB_NAME:-${TENANT_ORG:-tenant}_${APP_PROJECT:-nextcloud}}"
   POSTGRES_USER: "${DB_USER:-${TENANT_ORG:-tenant}_${APP_PROJECT:-nextcloud}}"
   POSTGRES_PASSWORD: "${DB_PASSWORD:?DB_PASSWORD is required}"
   POSTGRES_SSLMODE: "${DB_SSLMODE:-prefer}"
 
-  # Uniform Cache Contract mapped to phpredis (nominative RESP compatibility for Valkey 8.1)
+  # Uniform Cache Contract mapped to phpredis (nominative RESP compatibility for Valkey 8.1 ACL)
+  REDIS_HOST: "valkey"
   REDIS_HOST_PORT: "${CACHE_PORT:-6379}"
+  REDIS_HOST_USER: "${CACHE_USER:-${TENANT_ORG:-tenant}_${APP_PROJECT:-nextcloud}}"
   REDIS_HOST_PASSWORD: "${CACHE_PASSWORD:?CACHE_PASSWORD is required}"
 
   # Administrator First-Boot Bootstrap
@@ -75,7 +76,7 @@ x-app-env-common: &app-env-common
   NEXTCLOUD_ADMIN_PASSWORD: "${NC_ADMIN_PASSWORD:?NC_ADMIN_PASSWORD is required}"
 
   # Reverse Proxy Trust Chain
-  NEXTCLOUD_TRUSTED_DOMAINS: "${NC_DOMAIN:?NC_DOMAIN is required} app app-${APP_PROJECT:-nextcloud} localhost 127.0.0.1"
+  NEXTCLOUD_TRUSTED_DOMAINS: "${NC_DOMAIN:?NC_DOMAIN is required} app nextcloud app-${APP_PROJECT:-nextcloud} localhost 127.0.0.1"
   OVERWRITEPROTOCOL: "https"
   OVERWRITECLIURL: "https://${NC_DOMAIN:?NC_DOMAIN is required}"
   OVERWRITEHOST: "${NC_DOMAIN:?NC_DOMAIN is required}"
@@ -114,7 +115,7 @@ x-app-common: &app-common
     dockerfile: Dockerfile
     args:
       NEXTCLOUD_VERSION: ${NEXTCLOUD_VERSION:-31-apache}
-  image: ${NEXTCLOUD_IMAGE:-stratum-nextcloud}:${NEXTCLOUD_IMAGE_TAG:-3.0.0}
+  image: ${NEXTCLOUD_IMAGE:-stratum-nextcloud}:${NEXTCLOUD_IMAGE_TAG:-3.1.0}
   pull_policy: build
   init: true
   shm_size: 256m
@@ -146,12 +147,12 @@ x-app-common: &app-common
     test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:80/status.php || exit 1"]
     interval: 15s
     timeout: 5s
-    retries: 5
-    start_period: 30s
+    retries: 8
+    start_period: 90s
 
 x-cron-common: &cron-common
   <<: *defaults
-  image: ${NEXTCLOUD_IMAGE:-stratum-nextcloud}:${NEXTCLOUD_IMAGE_TAG:-3.0.0}
+  image: ${NEXTCLOUD_IMAGE:-stratum-nextcloud}:${NEXTCLOUD_IMAGE_TAG:-3.1.0}
   entrypoint: /cron.sh
   init: true
   read_only: true
@@ -185,7 +186,7 @@ x-cron-common: &cron-common
 
 x-push-common: &push-common
   <<: *defaults
-  image: ${NEXTCLOUD_IMAGE:-stratum-nextcloud}:${NEXTCLOUD_IMAGE_TAG:-3.0.0}
+  image: ${NEXTCLOUD_IMAGE:-stratum-nextcloud}:${NEXTCLOUD_IMAGE_TAG:-3.1.0}
   init: true
   user: "33:33"
   read_only: true
@@ -216,8 +217,9 @@ x-push-common: &push-common
         [ -n "$$BINARY" ] && [ -x "$$BINARY" ] && [ -f /var/www/html/config/config.php ] && break
         sleep 5
       done
+      ENC_USER="$$(php -r 'echo rawurlencode((string)getenv("CACHE_USER"));')"
       ENC_PASS="$$(php -r 'echo rawurlencode((string)getenv("CACHE_PASSWORD"));')"
-      export REDIS_URL="redis://:$${ENC_PASS}@$${CACHE_HOST}:$${CACHE_PORT}"
+      export REDIS_URL="redis://$${ENC_USER}:$${ENC_PASS}@$${CACHE_HOST}:$${CACHE_PORT}"
       echo "[Stratum-Push] Found notify_push binary at $$BINARY. Starting daemon..."
       exec "$$BINARY" /var/www/html/config/config.php
   volumes:
@@ -235,7 +237,7 @@ x-push-common: &push-common
         memory: "128M"
         pids: 50
   healthcheck:
-    test: ["CMD-SHELL", "if [ \"$${ENABLE_NOTIFY_PUSH:-true}\" = \"true\" ]; then curl -fsS http://127.0.0.1:7867/test || exit 1; else exit 0; fi"]
+    test: ["CMD-SHELL", "if [ \"$${ENABLE_NOTIFY_PUSH:-true}\" = \"true\" ]; then curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7867/test/cookie | grep -q '^400$' || exit 1; else exit 0; fi"]
     interval: 15s
     timeout: 5s
     retries: 5
@@ -246,93 +248,27 @@ name: stratum-app-${TENANT_ORG:-tenant}-${APP_PROJECT:-nextcloud}
 services:
 
   # ==========================================================================
-  # SCENARIO 1: MULTI-ORG (Sovereign Organization Island + Shared Core DB)
+  # MODE 1: ISOLATED (Organization Island + Private app_internal Engines)
+  # Only `app-isolated` bridges `tenant_network` and `app_internal`.
   # ==========================================================================
-  app-multi-org:
+  app-isolated:
     <<: *app-common
-    container_name: stratum-app-${TENANT_ORG:-tenant}-${APP_PROJECT:-nextcloud}
+    container_name: stratum-app-${TENANT_ORG:-tenant}-${APP_PROJECT:-nextcloud}-isolated
     environment:
       <<: *app-env-common
-      POSTGRES_HOST: "${DB_HOST:-stratum-database-nginx}"
-      REDIS_HOST: "${CACHE_HOST:-valkey}"
-      ENABLE_INTERNAL_PUSH_PROXY: "${ENABLE_INTERNAL_PUSH_PROXY:-false}"
-    networks:
-      tenant_network:
-        aliases:
-          - app
-          - nextcloud-app
-          - app-${APP_PROJECT:-nextcloud}
-    profiles:
-      - multi-org
-    labels:
-      <<: *common-labels
-      com.stratum-core.workload: "nextcloud-suite"
-      com.stratum-core.role: "web"
-      com.stratum-core.scenario: "multi-org"
-
-  cron-multi-org:
-    <<: *cron-common
-    container_name: stratum-app-${TENANT_ORG:-tenant}-${APP_PROJECT:-nextcloud}-cron
-    networks:
-      - tenant_network
-    depends_on:
-      app-multi-org:
-        condition: service_healthy
-    profiles:
-      - multi-org
-    labels:
-      <<: *common-labels
-      com.stratum-core.workload: "nextcloud-cron"
-      com.stratum-core.role: "cron"
-      com.stratum-core.scenario: "multi-org"
-
-  push-multi-org:
-    <<: *push-common
-    container_name: stratum-app-${TENANT_ORG:-tenant}-${APP_PROJECT:-nextcloud}-push
-    environment:
-      TZ: "${TZ:-UTC}"
-      PORT: "7867"
-      CACHE_HOST: "${CACHE_HOST:-valkey}"
-      CACHE_PORT: "${CACHE_PORT:-6379}"
-      CACHE_PASSWORD: "${CACHE_PASSWORD:?CACHE_PASSWORD is required}"
-      NEXTCLOUD_URL: "http://app"
-      ENABLE_NOTIFY_PUSH: "${ENABLE_NOTIFY_PUSH:-true}"
-    networks:
-      tenant_network:
-        aliases:
-          - push
-          - nextcloud-push
-    depends_on:
-      app-multi-org:
-        condition: service_healthy
-    profiles:
-      - multi-org
-    labels:
-      <<: *common-labels
-      com.stratum-core.workload: "nextcloud-push"
-      com.stratum-core.role: "push"
-      com.stratum-core.scenario: "multi-org"
-
-  # ==========================================================================
-  # SCENARIO 2: MULTI-ORG-DEDICATED (Dual-Homed Web Only + Private app_internal)
-  # ==========================================================================
-  app-multi-org-dedicated:
-    <<: *app-common
-    container_name: stratum-app-${TENANT_ORG:-tenant}-${APP_PROJECT:-nextcloud}-dedicated
-    environment:
-      <<: *app-env-common
-      POSTGRES_HOST: "postgres"
-      REDIS_HOST: "valkey"
+      TENANT_ORG: "${TENANT_ORG:?TENANT_ORG is required in isolated mode}"
       ENABLE_INTERNAL_PUSH_PROXY: "${ENABLE_INTERNAL_PUSH_PROXY:-true}"
     networks:
       tenant_network:
         aliases:
-          - app
+          - nextcloud
           - nextcloud-app
           - app-${APP_PROJECT:-nextcloud}
+          - stratum-app-${APP_PROJECT:-nextcloud}
       app_internal:
         aliases:
           - app
+          - nextcloud
           - nextcloud-app
           - app-${APP_PROJECT:-nextcloud}
     depends_on:
@@ -341,37 +277,38 @@ services:
       valkey:
         condition: service_healthy
     profiles:
-      - multi-org-dedicated
+      - isolated
     labels:
       <<: *common-labels
       com.stratum-core.workload: "nextcloud-suite"
-      com.stratum-core.role: "web"
-      com.stratum-core.scenario: "multi-org-dedicated"
+      stratum.mode: "isolated"
+      stratum.role: "app"
 
-  cron-multi-org-dedicated:
+  cron-isolated:
     <<: *cron-common
-    container_name: stratum-app-${TENANT_ORG:-tenant}-${APP_PROJECT:-nextcloud}-dedicated-cron
+    container_name: stratum-app-${TENANT_ORG:-tenant}-${APP_PROJECT:-nextcloud}-isolated-cron
     networks:
       - app_internal
     depends_on:
-      app-multi-org-dedicated:
+      app-isolated:
         condition: service_healthy
     profiles:
-      - multi-org-dedicated
+      - isolated
     labels:
       <<: *common-labels
       com.stratum-core.workload: "nextcloud-cron"
-      com.stratum-core.role: "cron"
-      com.stratum-core.scenario: "multi-org-dedicated"
+      stratum.mode: "isolated"
+      stratum.role: "worker"
 
-  push-multi-org-dedicated:
+  push-isolated:
     <<: *push-common
-    container_name: stratum-app-${TENANT_ORG:-tenant}-${APP_PROJECT:-nextcloud}-dedicated-push
+    container_name: stratum-app-${TENANT_ORG:-tenant}-${APP_PROJECT:-nextcloud}-isolated-push
     environment:
       TZ: "${TZ:-UTC}"
       PORT: "7867"
       CACHE_HOST: "valkey"
       CACHE_PORT: "${CACHE_PORT:-6379}"
+      CACHE_USER: "${CACHE_USER:-${TENANT_ORG:-tenant}_${APP_PROJECT:-nextcloud}}"
       CACHE_PASSWORD: "${CACHE_PASSWORD:?CACHE_PASSWORD is required}"
       NEXTCLOUD_URL: "http://app"
       ENABLE_NOTIFY_PUSH: "${ENABLE_NOTIFY_PUSH:-true}"
@@ -381,118 +318,40 @@ services:
           - push
           - nextcloud-push
     depends_on:
-      app-multi-org-dedicated:
+      app-isolated:
         condition: service_healthy
       valkey:
         condition: service_healthy
     profiles:
-      - multi-org-dedicated
+      - isolated
     labels:
       <<: *common-labels
       com.stratum-core.workload: "nextcloud-push"
-      com.stratum-core.role: "push"
-      com.stratum-core.scenario: "multi-org-dedicated"
+      stratum.mode: "isolated"
+      stratum.role: "push"
 
   # ==========================================================================
-  # SCENARIO 3: UNIQUE-ORG-DEDICATED (Mono-Org Gatekeeper + Private app_internal)
+  # MODE 2: TEST (Local Dev/CI — Zero Public Ports, Bound Strictly 127.0.0.1)
   # ==========================================================================
-  app-unique-org-dedicated:
+  app-test:
     <<: *app-common
-    container_name: stratum-app-${APP_PROJECT:-nextcloud}-unique-dedicated
-    environment:
-      <<: *app-env-common
-      POSTGRES_HOST: "postgres"
-      REDIS_HOST: "valkey"
-      ENABLE_INTERNAL_PUSH_PROXY: "${ENABLE_INTERNAL_PUSH_PROXY:-true}"
-    networks:
-      stratum_applications:
-        aliases:
-          - app-${APP_PROJECT:-nextcloud}
-      app_internal:
-        aliases:
-          - app
-          - nextcloud-app
-          - app-${APP_PROJECT:-nextcloud}
-    depends_on:
-      postgres:
-        condition: service_healthy
-      valkey:
-        condition: service_healthy
-    profiles:
-      - unique-org-dedicated
-    labels:
-      <<: *common-labels
-      com.stratum-core.workload: "nextcloud-suite"
-      com.stratum-core.role: "web"
-      com.stratum-core.scenario: "unique-org-dedicated"
-
-  cron-unique-org-dedicated:
-    <<: *cron-common
-    container_name: stratum-app-${APP_PROJECT:-nextcloud}-unique-dedicated-cron
-    networks:
-      - app_internal
-    depends_on:
-      app-unique-org-dedicated:
-        condition: service_healthy
-    profiles:
-      - unique-org-dedicated
-    labels:
-      <<: *common-labels
-      com.stratum-core.workload: "nextcloud-cron"
-      com.stratum-core.role: "cron"
-      com.stratum-core.scenario: "unique-org-dedicated"
-
-  push-unique-org-dedicated:
-    <<: *push-common
-    container_name: stratum-app-${APP_PROJECT:-nextcloud}-unique-dedicated-push
-    environment:
-      TZ: "${TZ:-UTC}"
-      PORT: "7867"
-      CACHE_HOST: "valkey"
-      CACHE_PORT: "${CACHE_PORT:-6379}"
-      CACHE_PASSWORD: "${CACHE_PASSWORD:?CACHE_PASSWORD is required}"
-      NEXTCLOUD_URL: "http://app"
-      ENABLE_NOTIFY_PUSH: "${ENABLE_NOTIFY_PUSH:-true}"
-    networks:
-      app_internal:
-        aliases:
-          - push
-          - nextcloud-push
-    depends_on:
-      app-unique-org-dedicated:
-        condition: service_healthy
-      valkey:
-        condition: service_healthy
-    profiles:
-      - unique-org-dedicated
-    labels:
-      <<: *common-labels
-      com.stratum-core.workload: "nextcloud-push"
-      com.stratum-core.role: "push"
-      com.stratum-core.scenario: "unique-org-dedicated"
-
-  # ==========================================================================
-  # SCENARIO 4: STANDALONE (Local Dev/Staging — Strictly Bound to 127.0.0.1)
-  # ==========================================================================
-  app-standalone:
-    <<: *app-common
-    container_name: stratum-app-${APP_PROJECT:-nextcloud}-standalone
+    container_name: stratum-app-${TENANT_ORG:-tenant}-${APP_PROJECT:-nextcloud}-test
     ports:
       - "127.0.0.1:${APP_LOCAL_PORT:-8080}:${APP_PORT:-80}"
     environment:
       <<: *app-env-common
-      POSTGRES_HOST: "postgres"
-      REDIS_HOST: "valkey"
-      NEXTCLOUD_TRUSTED_DOMAINS: "127.0.0.1 localhost app app-${APP_PROJECT:-nextcloud} ${NC_DOMAIN:-cloud.example.com}"
-      OVERWRITEPROTOCOL: "${STANDALONE_PROTOCOL:-http}"
-      OVERWRITECLIURL: "${STANDALONE_PROTOCOL:-http}://127.0.0.1:${APP_LOCAL_PORT:-8080}"
+      TENANT_ORG: "${TENANT_ORG:-tenant}"
+      NEXTCLOUD_TRUSTED_DOMAINS: "127.0.0.1 localhost app nextcloud app-${APP_PROJECT:-nextcloud} ${NC_DOMAIN:-cloud.example.com}"
+      OVERWRITEPROTOCOL: "${TEST_PROTOCOL:-http}"
+      OVERWRITECLIURL: "${TEST_PROTOCOL:-http}://127.0.0.1:${APP_LOCAL_PORT:-8080}"
       OVERWRITEHOST: "127.0.0.1:${APP_LOCAL_PORT:-8080}"
       ENABLE_INTERNAL_PUSH_PROXY: "${ENABLE_INTERNAL_PUSH_PROXY:-true}"
     networks:
-      standalone_local:
+      test_local:
       app_internal:
         aliases:
           - app
+          - nextcloud
           - nextcloud-app
           - app-${APP_PROJECT:-nextcloud}
     depends_on:
@@ -501,37 +360,38 @@ services:
       valkey:
         condition: service_healthy
     profiles:
-      - standalone
+      - test
     labels:
       <<: *common-labels
       com.stratum-core.workload: "nextcloud-suite"
-      com.stratum-core.role: "web"
-      com.stratum-core.scenario: "standalone"
+      stratum.mode: "test"
+      stratum.role: "app"
 
-  cron-standalone:
+  cron-test:
     <<: *cron-common
-    container_name: stratum-app-${APP_PROJECT:-nextcloud}-standalone-cron
+    container_name: stratum-app-${TENANT_ORG:-tenant}-${APP_PROJECT:-nextcloud}-test-cron
     networks:
       - app_internal
     depends_on:
-      app-standalone:
+      app-test:
         condition: service_healthy
     profiles:
-      - standalone
+      - test
     labels:
       <<: *common-labels
       com.stratum-core.workload: "nextcloud-cron"
-      com.stratum-core.role: "cron"
-      com.stratum-core.scenario: "standalone"
+      stratum.mode: "test"
+      stratum.role: "worker"
 
-  push-standalone:
+  push-test:
     <<: *push-common
-    container_name: stratum-app-${APP_PROJECT:-nextcloud}-standalone-push
+    container_name: stratum-app-${TENANT_ORG:-tenant}-${APP_PROJECT:-nextcloud}-test-push
     environment:
       TZ: "${TZ:-UTC}"
       PORT: "7867"
       CACHE_HOST: "valkey"
       CACHE_PORT: "${CACHE_PORT:-6379}"
+      CACHE_USER: "${CACHE_USER:-${TENANT_ORG:-tenant}_${APP_PROJECT:-nextcloud}}"
       CACHE_PASSWORD: "${CACHE_PASSWORD:?CACHE_PASSWORD is required}"
       NEXTCLOUD_URL: "http://app"
       ENABLE_NOTIFY_PUSH: "${ENABLE_NOTIFY_PUSH:-true}"
@@ -541,17 +401,17 @@ services:
           - push
           - nextcloud-push
     depends_on:
-      app-standalone:
+      app-test:
         condition: service_healthy
       valkey:
         condition: service_healthy
     profiles:
-      - standalone
+      - test
     labels:
       <<: *common-labels
       com.stratum-core.workload: "nextcloud-push"
-      com.stratum-core.role: "push"
-      com.stratum-core.scenario: "standalone"
+      stratum.mode: "test"
+      stratum.role: "push"
 
   # ==========================================================================
   # PRIVATE ENGINES (Confined Exclusively to `app_internal` — internal: true)
@@ -606,14 +466,12 @@ services:
       retries: 5
       start_period: 15s
     profiles:
-      - multi-org-dedicated
-      - unique-org-dedicated
-      - standalone
+      - isolated
+      - test
     labels:
       <<: *common-labels
-      com.stratum-core.workload: "nextcloud-postgres"
-      com.stratum-core.role: "private-relational-db"
-      com.stratum-core.scenario: "${STRATUM_SCENARIO:-dedicated}"
+      com.stratum-core.workload: "isolated-postgres"
+      stratum.role: "isolated-postgres"
 
   valkey:
     <<: *defaults
@@ -624,13 +482,18 @@ services:
     read_only: true
     environment:
       TZ: "${TZ:-UTC}"
+      VALKEY_APP_USER: "${CACHE_USER:-${TENANT_ORG:-tenant}_${APP_PROJECT:-nextcloud}}"
       VALKEY_PASSWORD: "${CACHE_PASSWORD:?CACHE_PASSWORD is required}"
+      VALKEY_HEALTHCHECK_PASSWORD: "${VALKEY_HEALTHCHECK_PASSWORD:?VALKEY_HEALTHCHECK_PASSWORD is required}"
     entrypoint:
       - /bin/sh
       - -c
       - |
         umask 077
-        printf 'user default on >%s ~* &* +@all -acl -config -module -debug -shutdown -save -bgsave -bgrewriteaof -replicaof -slaveof\n' "$$VALKEY_PASSWORD" > /tmp/users.acl
+        printf 'user default off\n' > /tmp/users.acl
+        printf 'user healthcheck on >%s -@all +ping\n' "$$VALKEY_HEALTHCHECK_PASSWORD" >> /tmp/users.acl
+        printf 'user %s on >%s ~* &* +@all -@dangerous -acl -config -module -debug -shutdown -save -bgsave -bgrewriteaof -replicaof -slaveof -keys\n' \
+          "$$VALKEY_APP_USER" "$$VALKEY_PASSWORD" >> /tmp/users.acl
         chmod 600 /tmp/users.acl
         exec valkey-server --aclfile /tmp/users.acl --save "" --appendonly no --maxmemory "${VALKEY_MAXMEMORY:-256mb}" --maxmemory-policy "${VALKEY_MAXMEMORY_POLICY:-allkeys-lru}" --tcp-backlog 511 --timeout 300 --dir /data
     tmpfs:
@@ -656,39 +519,42 @@ services:
         reservations:
           memory: "32M"
     healthcheck:
-      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$VALKEY_PASSWORD\" valkey-cli ping | grep -q PONG"]
+      test: ["CMD-SHELL", "valkey-cli --user healthcheck --pass \"$$VALKEY_HEALTHCHECK_PASSWORD\" ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 3
       start_period: 3s
     profiles:
-      - multi-org-dedicated
-      - unique-org-dedicated
-      - standalone
+      - isolated
+      - test
     labels:
       <<: *common-labels
-      com.stratum-core.workload: "nextcloud-valkey"
-      com.stratum-core.role: "private-cache"
-      com.stratum-core.scenario: "${STRATUM_SCENARIO:-dedicated}"
+      com.stratum-core.workload: "isolated-valkey"
+      stratum.role: "isolated-valkey"
 
 networks:
   tenant_network:
     name: ${TENANT_NETWORK:-stratum_${TENANT_ORG:-tenant}_internal}
-    external: true
-  stratum_applications:
-    name: ${STRATUM_APPLICATIONS_NETWORK:-stratum_applications}
     external: true
   app_internal:
     name: ${APP_INTERNAL_NETWORK:-stratum_${APP_PROJECT:-nextcloud}_internal}
     driver: bridge
     internal: true
     enable_ipv6: false
-  standalone_local:
-    name: ${APP_STANDALONE_NETWORK:-stratum_${APP_PROJECT:-nextcloud}_standalone}
+    labels:
+      com.stratum-core.managed-by: "stratum-nextcloud"
+      stratum.org: "${TENANT_ORG:-tenant}"
+      stratum.role: "app-internal"
+  test_local:
+    name: ${APP_TEST_NETWORK:-stratum_${APP_PROJECT:-nextcloud}_test_local}
     driver: bridge
     enable_ipv6: false
     driver_opts:
       com.docker.network.bridge.enable_icc: "false"
+    labels:
+      com.stratum-core.managed-by: "stratum-nextcloud"
+      stratum.org: "${TENANT_ORG:-tenant}"
+      stratum.role: "test-local"
 
 volumes:
   nextcloud_data:

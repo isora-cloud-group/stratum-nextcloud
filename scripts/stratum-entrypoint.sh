@@ -7,7 +7,7 @@
 
 set -euo pipefail
 
-# Toggle internal Apache /push reverse proxy (enabled in dedicated/standalone)
+# Toggle internal Apache /push reverse proxy (enabled in isolated & test modes)
 if [ "${ENABLE_INTERNAL_PUSH_PROXY:-false}" = "true" ] && [ "${ENABLE_NOTIFY_PUSH:-true}" = "true" ]; then
     a2enconf stratum-push-proxy >/dev/null 2>&1 || true
 else
