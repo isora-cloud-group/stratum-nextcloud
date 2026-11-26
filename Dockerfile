@@ -138,7 +138,7 @@ RUN { \
 # ----------------------------------------------------------------------------
 # Pre-packages verified Nextcloud 31 releases of previewgenerator & notify_push
 # into /opt/stratum-apps and /usr/src/nextcloud/custom_apps. If building in an
-# air-gapped environment without internet, download failure logs a clean notice
+# offline environment without internet access, download failure logs a clean notice
 # without breaking offline builds; if download succeeds, SHA256 is mandatory.
 RUN set -eux; \
     mkdir -p /opt/stratum-apps /usr/src/nextcloud/custom_apps /etc/stratum; \
