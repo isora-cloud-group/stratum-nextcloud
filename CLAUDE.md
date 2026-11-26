@@ -42,5 +42,6 @@ docker run --rm -v "$(pwd)/..:/work" -w /work python:3.12-alpine sh -c "pip inst
 
 ## Ownership & Version
 - **Revision:** `3.1.0` (`nextcloud:31-apache`, `postgres:16-alpine`, `valkey/valkey:8.1-alpine`)
-- **Author & Copyright:** Sandra Gabriela Puerto Torres (SGPT) / Isora Cloud Group — [https://stratum.isora.com.co](https://stratum.isora.com.co)
+- **Architect, Designer & Project Owner:** Sandra Gabriela Puerto Torres (SGPT) / Isora Cloud Group *(architect and designer; not the code creator)* — [https://stratum.isora.com.co](https://stratum.isora.com.co)
+- **Code Generation & AI Engineering:** Google Antigravity AI · DeepSeek *(initial v1 code generation)*
 - **License:** Apache-2.0 (`LICENSE`; see `THIRD-PARTY-NOTICES.md` for AGPL-3.0 / PHP / PostgreSQL / BSD-3-Clause notices).
