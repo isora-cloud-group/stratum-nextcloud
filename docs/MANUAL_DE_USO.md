@@ -1,5 +1,5 @@
 # Manual de Operación y Despliegue — Stratum-Nextcloud
-### Arquitectura Stratum Core `v3.0.0` · Revisión `3.1.0`
+### Arquitectura Stratum Core `v3.1.0` · Revisión `3.1.0`
 
 > **«Aislamiento por diseño, no por disciplina»**  
 > *Stratum es una arquitectura de referencia y conjunto de herramientas para aislar cargas mediante **namespaces de red del kernel Linux (`internal: true`) y reglas `DOCKER-USER`**. No constituye garantía de resultado (obligación de medio, no de resultado).*
