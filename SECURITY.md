@@ -15,7 +15,7 @@ Security updates are provided for the following active revisions:
 | Component | Supported Revision | Status |
 |---|---|---|
 | `stratum-nextcloud` | 3.1.x | Active / Supported |
-| Platform Baseline (`stratum-core` / `stratum-org`) | 3.0.x | Active / Supported |
+| Platform Baseline (`stratum-core` / `stratum-org`) | 3.1.x | Active / Supported |
 | Legacy Redis 7 / Unprofiled or `< 3.1` Stacks | < 3.1 | Deprecated / Unsupported |
 
 ---
@@ -36,7 +36,7 @@ Send encrypted or private vulnerability reports to **security@isora.com.co** inc
 
 Network boundaries are enforced through **Linux kernel network namespaces (`internal: true`, `enable_icc: "false"`) and `DOCKER-USER` firewall chains**, not physical hardware separation.
 
-| Threat Vector | Stratum v3.0.0 Architectural Countermeasure |
+| Threat Vector | Stratum v3.1.0 Architectural Countermeasure |
 | :--- | :--- |
 | **Public Port Exposure** | **Zero Public Ports (`ADR-0007`):** `0.0.0.0` and `::` bindings are strictly prohibited. Production `isolated` mode binds zero host ports; `test` binds exclusively `127.0.0.1:${APP_LOCAL_PORT:-8080}:${APP_PORT:-80}` using `test_local` (`enable_icc: "false"`) alongside `app_internal` (`internal: true`). |
 | **Lateral Movement & Engine Exposure** | **Only Web Is Dual-Homed:** In both `isolated` and `test`, `cron`, `push`, `postgres`, and `valkey` reside exclusively in `app_internal` (`internal: true`). Apache proxies `/push` internally to `push:7867` so `push` never joins `tenant_network` or `test_local`. (`delegated` mode is intentionally omitted.) |

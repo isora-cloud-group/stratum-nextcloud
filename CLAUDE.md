@@ -1,7 +1,7 @@
 # CLAUDE.md — Engineering Guide for `stratum-nextcloud`
 
 ## Role & Overview
-`stratum-nextcloud` packages a hardened **Nextcloud 31 (`nextcloud:31-apache`)** collaboration suite for the **Stratum Sovereign Multi-Tenant Architecture (`v3.0.0` suite / `3.1.0` component)** under **Apache-2.0**.
+`stratum-nextcloud` packages a hardened **Nextcloud 31 (`nextcloud:31-apache`)** collaboration suite for the **Stratum Sovereign Multi-Tenant Architecture (`v3.1.0` suite / `3.1.0` component)** under **Apache-2.0**.
 
 ## Supported Deployment Modes (2 Modes — NO `delegated`)
 Because Nextcloud requires stateful POSIX file locks, background `cron`, and `notify_push` WebSocket synchronization across a shared persistent volume alongside private PostgreSQL + Valkey 8.1 engines, `delegated` mode is intentionally omitted (`stratum-core/tests/validate_specs.py` rejects `delegated`):
