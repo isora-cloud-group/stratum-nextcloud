@@ -113,12 +113,13 @@ stratum doctor --live-probes
 
 ---
 
-## 5. Author, Governance & License
+## 5. Architecture, Governance & License
 
-* **Architecture & Systems Design:** Sandra Gabriela Puerto Torres (SGPT)
+* **Architecture & Systems Design:** Sandra Gabriela Puerto Torres (SGPT) *(architect and designer; not the code creator)*
+* **Code Generation & AI Engineering:** Google Antigravity AI · DeepSeek *(initial v1 code generation)*
 * **Distributor:** Isora Cloud Group
 * **Websites:** [https://stratum.isora.com.co](https://stratum.isora.com.co) · [https://sandrapuerto.com](https://sandrapuerto.com)
 * **Contacts:** [contact@isora.com.co](mailto:contact@isora.com.co) · [security@isora.com.co](mailto:security@isora.com.co) · [legal@isora.com.co](mailto:legal@isora.com.co)
-* **License:** Apache License, Version 2.0 ([LICENSE](LICENSE)). See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for upstream AGPL-3.0 (Nextcloud Server / apps), PostgreSQL, and BSD-3-Clause (Valkey) notices.
+* **License:** Solely under the **Apache License, Version 2.0** ([LICENSE](LICENSE)) — not registered with DNDA. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for upstream AGPL-3.0 (Nextcloud Server / apps), PostgreSQL, and BSD-3-Clause (Valkey) notices.
 
 > **Disclaimer:** *Provided "AS IS" without warranty or guarantee of security outcome (obligación de medio, no de resultado). Operators remain responsible for host hardening, firewall activation, backups, and legal compliance review.*
