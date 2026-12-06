@@ -23,4 +23,16 @@ if [ -n "${APACHE_MAX_REQUEST_WORKERS:-}" ]; then
     fi
 fi
 
+# Ensure strict Nextcloud ownership & permissions (33:33) on core/config and data bind mounts;
+# guarded so FUSE/Rclone mounts (already mounted with uid=33,gid=33,dir-perms=0770) do not fail.
+for core_dir in /var/www/html /var/www/html/config; do
+    if [ -d "$core_dir" ]; then
+        chown 33:33 "$core_dir" 2>/dev/null || true
+    fi
+done
+if [ -d /var/www/html/data ]; then
+    chown 33:33 /var/www/html/data 2>/dev/null || true
+    chmod 0770 /var/www/html/data 2>/dev/null || true
+fi
+
 exec /entrypoint.sh "$@"

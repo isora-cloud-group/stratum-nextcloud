@@ -86,7 +86,7 @@ x-app-env-common: &app-env-common
   PHP_UPLOAD_LIMIT: "${PHP_UPLOAD_LIMIT:-16G}"
   APACHE_MAX_REQUEST_WORKERS: "${APACHE_MAX_REQUEST_WORKERS:-20}"
 
-  # Regional, Maintenance & Storage Hygiene
+  # Regional, Maintenance, Logging & Storage Hygiene
   NC_PHONE_REGION: "${NC_PHONE_REGION:-}"
   NC_MAINTENANCE_WINDOW: "${NC_MAINTENANCE_WINDOW:-1}"
   NC_COOKIE_SAMESITE: "${NC_COOKIE_SAMESITE:-Lax}"
@@ -95,6 +95,8 @@ x-app-env-common: &app-env-common
   NC_TRASHBIN_RETENTION: "${NC_TRASHBIN_RETENTION:-auto, 30}"
   NC_VERSIONS_RETENTION: "${NC_VERSIONS_RETENTION:-auto, 30}"
   NC_ACTIVITY_RETENTION: "${NC_ACTIVITY_RETENTION:-14}"
+  NC_LOGFILE: "${NC_LOGFILE:-/var/www/html/config/nextcloud.log}"
+  NC_LOG_ROTATE_SIZE: "${NC_LOG_ROTATE_SIZE:-104857600}"
 
   # Initialization Flags (Zero Runtime Egress by Default)
   TRUST_CLOUDFLARE_IPS: "${TRUST_CLOUDFLARE_IPS:-true}"
@@ -120,7 +122,8 @@ x-app-common: &app-common
   init: true
   shm_size: 256m
   volumes:
-    - nextcloud_data:/var/www/html
+    - ${STRATUM_CORE_PATH:-./volumes/app}:/var/www/html
+    - ${STRATUM_DATA_PATH:-./volumes/data}:/var/www/html/data
     - ./scripts/init-nextcloud.sh:/docker-entrypoint-hooks.d/before-starting/init-nextcloud.sh:ro
   tmpfs:
     - /tmp:size=${NC_TMPFS_SIZE:-1024m},mode=1777,nosuid,nodev,exec
@@ -159,7 +162,8 @@ x-cron-common: &cron-common
   environment:
     TZ: "${TZ:-UTC}"
   volumes:
-    - nextcloud_data:/var/www/html
+    - ${STRATUM_CORE_PATH:-./volumes/app}:/var/www/html
+    - ${STRATUM_DATA_PATH:-./volumes/data}:/var/www/html/data
   tmpfs:
     - /tmp:size=${NC_CRON_TMPFS_SIZE:-512m},mode=1777,nosuid,nodev,exec
   security_opt:
@@ -223,7 +227,7 @@ x-push-common: &push-common
       echo "[Stratum-Push] Found notify_push binary at $$BINARY. Starting daemon..."
       exec "$$BINARY" /var/www/html/config/config.php
   volumes:
-    - nextcloud_data:/var/www/html:ro
+    - ${STRATUM_CORE_PATH:-./volumes/app}:/var/www/html:ro
   tmpfs:
     - /tmp:size=16m,mode=1777,nosuid,nodev,noexec
   security_opt:
@@ -557,7 +561,5 @@ networks:
       stratum.role: "test-local"
 
 volumes:
-  nextcloud_data:
-    name: stratum-app-${TENANT_ORG:-tenant}-${APP_PROJECT:-nextcloud}-data
   postgres_data:
     name: stratum-app-${TENANT_ORG:-tenant}-${APP_PROJECT:-nextcloud}-postgres-data

@@ -111,6 +111,11 @@ docker compose --profile isolated ps
 stratum doctor --live-probes
 ```
 
+### Storage Tiering & Optional Cold Storage
+- `STRATUM_CORE_PATH` (default `./volumes/app` → `/var/www/html`): Nextcloud core, apps, `config/config.php`, and `NC_LOGFILE` (`/var/www/html/config/nextcloud.log`) on fast local SSD.
+- `STRATUM_DATA_PATH` (default `./volumes/data` → `/var/www/html/data`): User data directory; can be pointed to NFS, a secondary disk, or FUSE/Rclone. See [extras/cold-storage-rclone-b2/README.md](extras/cold-storage-rclone-b2/README.md) for the decoupled Backblaze B2 / S3 Rclone VFS guide.
+- **Background Cron:** Handled out-of-the-box by `cron-isolated` / `cron-test` (`occ background:cron`). If you ever disable the cron sidecar, use a host `crontab` entry: `*/5 * * * * docker exec -u 33 <container_app> php -f /var/www/html/cron.php`.
+
 ---
 
 ## 5. Architecture, Governance & License

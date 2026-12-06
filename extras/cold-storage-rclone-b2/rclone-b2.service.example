@@ -1,0 +1,49 @@
+# ============================================================================
+# STRATUM-NEXTCLOUD — Optional Rclone VFS Mount for Backblaze B2 / S3
+# Module: extras/cold-storage-rclone-b2/rclone-b2.service.example
+# ============================================================================
+# Copy to /etc/systemd/system/rclone-b2.service, replace <REMOTE_NAME>,
+# <BUCKET_NAME>, and <TENANT_ORG>, then enable with:
+#   sudo systemctl daemon-reload && sudo systemctl enable --now rclone-b2.service
+# ============================================================================
+
+[Unit]
+Description=Rclone VFS Mount for Stratum Nextcloud Cold Storage (Backblaze B2 / S3)
+After=network-online.target
+Wants=network-online.target
+Before=docker.service
+
+[Service]
+Type=notify
+Restart=on-failure
+RestartSec=10s
+
+# Ensure mountpoint and local VFS cache directory exist with www-data (33:33) ownership
+ExecStartPre=/bin/mkdir -p /mnt/backblaze_data /var/cache/rclone_vfs
+ExecStartPre=/bin/chown -R 33:33 /mnt/backblaze_data /var/cache/rclone_vfs
+
+ExecStart=/usr/bin/rclone mount <REMOTE_NAME>:<BUCKET_NAME> /mnt/backblaze_data \
+    --config=/etc/rclone/rclone.conf \
+    --allow-other \
+    --uid=33 \
+    --gid=33 \
+    --umask=007 \
+    --dir-perms=0770 \
+    --file-perms=0660 \
+    --vfs-cache-mode=full \
+    --cache-dir=/var/cache/rclone_vfs \
+    --vfs-cache-max-size=50G \
+    --vfs-cache-max-age=720h \
+    --vfs-write-back=5s \
+    --transfers=8 \
+    --checkers=16 \
+    --bwlimit="07:00,4M 19:00,off"
+
+# Prevent "Transport endpoint is not connected" in containers mounting STRATUM_DATA_PATH
+# Note: Use `|| true` so initial boot before containers exist does not fail the unit.
+ExecStartPost=/bin/sh -c '/usr/bin/docker restart stratum-app-<TENANT_ORG>-nextcloud-isolated stratum-app-<TENANT_ORG>-nextcloud-isolated-cron 2>/dev/null || true'
+
+ExecStop=/bin/fusermount3 -uz /mnt/backblaze_data
+
+[Install]
+WantedBy=multi-user.target

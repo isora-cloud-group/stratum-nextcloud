@@ -248,6 +248,8 @@ apply_initial_configuration() {
             "trashbin_retention_obligation" => $envStr("NC_TRASHBIN_RETENTION", "auto, 30"),
             "versions_retention_obligation" => $envStr("NC_VERSIONS_RETENTION", "auto, 30"),
             "activity_expire_days" => $envInt("NC_ACTIVITY_RETENTION", 14),
+            "logfile" => $envStr("NC_LOGFILE", "/var/www/html/config/nextcloud.log"),
+            "log_rotate_size" => $envInt("NC_LOG_ROTATE_SIZE", 104857600),
             "filelocking.enabled" => true,
             "enable_previews" => true,
             "preview_max_x" => 2048,
