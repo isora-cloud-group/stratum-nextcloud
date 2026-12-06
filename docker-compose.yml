@@ -66,7 +66,7 @@ x-app-env-common: &app-env-common
   POSTGRES_SSLMODE: "${DB_SSLMODE:-prefer}"
 
   # Uniform Cache Contract mapped to phpredis (nominative RESP compatibility for Valkey 8.1 ACL)
-  REDIS_HOST: "valkey"
+  REDIS_HOST: "app-valkey"
   REDIS_HOST_PORT: "${CACHE_PORT:-6379}"
   REDIS_HOST_USER: "${CACHE_USER:-${TENANT_ORG:-tenant}_${APP_PROJECT:-nextcloud}}"
   REDIS_HOST_PASSWORD: "${CACHE_PASSWORD:?CACHE_PASSWORD is required}"
@@ -310,7 +310,7 @@ services:
     environment:
       TZ: "${TZ:-UTC}"
       PORT: "7867"
-      CACHE_HOST: "valkey"
+      CACHE_HOST: "app-valkey"
       CACHE_PORT: "${CACHE_PORT:-6379}"
       CACHE_USER: "${CACHE_USER:-${TENANT_ORG:-tenant}_${APP_PROJECT:-nextcloud}}"
       CACHE_PASSWORD: "${CACHE_PASSWORD:?CACHE_PASSWORD is required}"
@@ -393,7 +393,7 @@ services:
     environment:
       TZ: "${TZ:-UTC}"
       PORT: "7867"
-      CACHE_HOST: "valkey"
+      CACHE_HOST: "app-valkey"
       CACHE_PORT: "${CACHE_PORT:-6379}"
       CACHE_USER: "${CACHE_USER:-${TENANT_ORG:-tenant}_${APP_PROJECT:-nextcloud}}"
       CACHE_PASSWORD: "${CACHE_PASSWORD:?CACHE_PASSWORD is required}"
@@ -506,6 +506,7 @@ services:
     networks:
       app_internal:
         aliases:
+          - app-valkey
           - valkey
           - cache
           - valkey-bus
